@@ -1,0 +1,105 @@
+
+.anycoin-admin .zano-update-notice {
+  margin: 5px 0 15px 0;
+}
+
+
+.anycoin-admin .anycoin-summary {
+  background: #f9f9f9;
+  border: 1px solid #e1e1e1;
+  border-radius: 3px;
+  padding: 12px 16px;
+  margin: 15px 0 20px 0;
+  display: flex;
+  gap: 30px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.anycoin-admin .anycoin-summary span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+
+.anycoin-admin .status-confirmed {
+  color: #008a00;
+  font-weight: 500;
+}
+
+.anycoin-admin .status-pending {
+  color: #d63638;
+  font-weight: 500;
+}
+
+.anycoin-admin .status-processing {
+  color: #0073aa;
+  font-weight: 500;
+}
+
+.anycoin-admin .status-failed {
+  color: #d63638;
+  font-weight: 500;
+}
+
+
+.anycoin-admin .column-order-id {
+  width: 80px;
+}
+.anycoin-admin .column-payment-id {
+  width: 120px;
+  font-family: monospace;
+  font-size: 12px;
+}
+.anycoin-admin .column-amount {
+  width: 120px;
+  font-family: monospace;
+}
+.anycoin-admin .column-tx-hash {
+  width: 120px;
+  font-family: monospace;
+  font-size: 11px;
+}
+.anycoin-admin .column-status {
+  width: 140px;
+}
+.anycoin-admin .column-block-info {
+  width: 120px;
+  font-size: 11px;
+}
+.anycoin-admin .column-date {
+  width: 120px;
+  font-size: 12px;
+}
+.anycoin-admin .column-age {
+  width: 100px;
+  font-size: 12px;
+  color: #666;
+}
+.anycoin-admin .column-actions {
+  width: 120px;
+  font-size: 11px;
+}
+
+
+.anycoin-admin .wp-list-table th {
+  font-weight: 600;
+}
+.anycoin-admin .wp-list-table td {
+  vertical-align: top;
+  padding: 8px 10px;
+}
+.anycoin-admin .wp-list-table small {
+  color: #666;
+  font-size: 11px;
+}
+
+
+@media screen and (max-width: 782px) {
+  .anycoin-admin .wp-list-table td.column-payment-id,
+  .anycoin-admin .wp-list-table td.column-block-info,
+  .anycoin-admin .wp-list-table td.column-date {
+    display: none;
+  }
+}

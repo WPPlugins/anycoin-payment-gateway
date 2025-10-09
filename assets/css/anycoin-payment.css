@@ -1,0 +1,1125 @@
+/**
+ * AnyCoin Payment Gateway
+ */
+
+
+body .woocommerce-anycoin-payment,
+.woocommerce-anycoin-payment {
+
+  all: initial !important;
+  
+  display: block !important;
+  position: relative !important;
+}
+
+:root {
+  --anycoin-bg: #ffffff; 
+  --anycoin-card-bg: #ffffff;
+  --anycoin-primary: #1e293b; 
+  --anycoin-primary-hover: #334155; 
+  --anycoin-secondary: #0ea5e9; 
+  --anycoin-secondary-hover: #0284c7; 
+  --anycoin-text: #334155; 
+  --anycoin-text-muted: #64748b; 
+  --anycoin-text-light: #94a3b8; 
+  --anycoin-border: #cbd5e1; 
+  --anycoin-border-light: #e2e8f0; 
+  --anycoin-success: #10b981; 
+  --anycoin-warning: #f59e0b; 
+  --anycoin-danger: #ef4444; 
+  --anycoin-info: #3b82f6; 
+  --anycoin-radius: 16px;
+  --anycoin-radius-sm: 8px;
+  --anycoin-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+  --anycoin-shadow-lg: 0 20px 25px -5px rgba(0, 0, 0, 0.1),
+    0 10px 10px -5px rgba(0, 0, 0, 0.04);
+  --anycoin-shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1),
+    0 2px 4px -1px rgba(0, 0, 0, 0.06);
+}
+
+
+body .woocommerce-anycoin-payment,
+.woocommerce-anycoin-payment {
+  background-color: var(--anycoin-bg) !important;
+  min-height: 100vh !important;
+  width: 100% !important;
+  padding: 0.75rem !important;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, sans-serif !important;
+  line-height: 1.6 !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+
+@media (min-width: 480px) {
+  .woocommerce-anycoin-payment {
+    padding: 1rem;
+  }
+}
+
+@media (min-width: 640px) {
+  .woocommerce-anycoin-payment {
+    padding: 2rem;
+  }
+}
+
+.woocommerce-anycoin-payment * {
+  box-sizing: border-box;
+}
+
+
+.anycoin-payment-container {
+  max-width: 80rem;
+  margin: 0 auto;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+
+.anycoin-payment-header {
+  text-align: center;
+  margin-bottom: 1.5rem;
+  background: transparent;
+  padding: 0;
+  border: none;
+}
+
+
+.anycoin-branding {
+  margin-bottom: 1rem;
+}
+
+.anycoin-logo {
+  height: 2rem;
+  width: auto;
+  max-width: 200px;
+}
+
+@media (min-width: 480px) {
+  .anycoin-logo {
+    height: 2.5rem;
+  }
+}
+
+@media (min-width: 640px) {
+  .anycoin-logo {
+    height: 3rem;
+    max-width: 250px;
+  }
+}
+
+@media (min-width: 640px) {
+  .anycoin-payment-header {
+    margin-bottom: 2rem;
+  }
+}
+
+.anycoin-payment-header h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--anycoin-primary);
+  margin: 0 0 0.5rem 0;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+@media (min-width: 480px) {
+  .anycoin-payment-header h1 {
+    font-size: 1.75rem;
+  }
+}
+
+@media (min-width: 640px) {
+  .anycoin-payment-header h1 {
+    font-size: 2rem;
+  }
+}
+
+.anycoin-payment-instruction {
+  font-size: 1rem;
+  color: var(--anycoin-text-muted);
+  margin: 0;
+  font-weight: 400;
+  padding: 0 0.5rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-payment-instruction {
+    font-size: 1.125rem;
+    padding: 0;
+  }
+}
+
+
+.anycoin-timer-card {
+  background: linear-gradient(135deg, #334155 0%, #1e293b 100%);
+  color: white;
+  box-shadow: var(--anycoin-shadow);
+  border-radius: var(--anycoin-radius);
+  width: 100%;
+  max-width: 20rem;
+  margin: 0 auto 1.5rem auto;
+  padding: 1rem;
+  text-align: center;
+}
+
+@media (min-width: 480px) {
+  .anycoin-timer-card {
+    max-width: 22rem;
+    padding: 1.25rem;
+  }
+}
+
+@media (min-width: 640px) {
+  .anycoin-timer-card {
+    padding: 1.5rem;
+    margin-bottom: 2.5rem;
+  }
+}
+
+.anycoin-timer-display {
+  font-size: 1.75rem;
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Consolas,
+    'Liberation Mono', Menlo, monospace;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.1;
+  margin-bottom: 0.25rem;
+}
+
+@media (min-width: 480px) {
+  .anycoin-timer-display {
+    font-size: 2.25rem;
+  }
+}
+
+@media (min-width: 640px) {
+  .anycoin-timer-display {
+    font-size: 2.75rem;
+  }
+}
+
+.anycoin-timer-label {
+  font-size: 0.75rem;
+  color: #cbd5e1; 
+  margin: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-weight: 500;
+}
+
+@media (min-width: 480px) {
+  .anycoin-timer-label {
+    font-size: 0.875rem;
+  }
+}
+
+.anycoin-payment-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  margin-bottom: 2rem;
+}
+
+@media (min-width: 1024px) {
+  .anycoin-payment-content {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 2rem;
+    margin-bottom: 3rem;
+  }
+}
+
+.anycoin-qr-card {
+  order: 1; 
+}
+
+.anycoin-payment-details-card {
+  order: 2; 
+}
+
+.anycoin-status-card {
+  order: 3; 
+}
+
+.anycoin-instructions-card {
+  order: 4; 
+}
+
+@media (min-width: 1024px) {
+  .anycoin-qr-card,
+  .anycoin-payment-details-card,
+  .anycoin-status-card,
+  .anycoin-instructions-card {
+    order: 0;
+  }
+}
+
+body .woocommerce-anycoin-payment .anycoin-card,
+.woocommerce-anycoin-payment .anycoin-card {
+  background: var(--anycoin-card-bg) !important;
+  border-radius: var(--anycoin-radius) !important;
+  box-shadow: var(--anycoin-shadow-lg) !important;
+  border: 1px solid var(--anycoin-border-light) !important;
+  overflow: hidden !important;
+  margin-bottom: 1.5rem !important;
+}
+
+body .woocommerce-anycoin-payment .anycoin-card-header,
+.woocommerce-anycoin-payment .anycoin-card-header {
+  padding: 1rem !important;
+  border-bottom: 1px solid var(--anycoin-border-light) !important;
+  background: transparent !important;
+}
+
+@media (min-width: 640px) {
+  body .woocommerce-anycoin-payment .anycoin-card-header,
+  .woocommerce-anycoin-payment .anycoin-card-header {
+    padding: 1.5rem !important;
+  }
+}
+
+body .woocommerce-anycoin-payment .anycoin-card-title,
+.woocommerce-anycoin-payment .anycoin-card-title {
+  font-size: 1.25rem !important;
+  font-weight: 600 !important;
+  color: var(--anycoin-text) !important;
+  margin: 0 !important;
+  line-height: 1.3 !important;
+}
+
+@media (min-width: 640px) {
+  body .woocommerce-anycoin-payment .anycoin-card-title,
+  .woocommerce-anycoin-payment .anycoin-card-title {
+    font-size: 1.5rem !important;
+  }
+}
+
+.anycoin-card-content {
+  padding: 1rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-card-content {
+    padding: 1.5rem;
+  }
+}
+
+.anycoin-left-column {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+@media (min-width: 1024px) {
+  .anycoin-left-column {
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+  }
+}
+
+.anycoin-payment-item {
+  padding: 0.875rem;
+  border: 1px solid var(--anycoin-border-light);
+  border-radius: var(--anycoin-radius-sm);
+  background: rgba(248, 250, 252, 0.5); 
+  transition: all 0.2s ease;
+  display: block !important;
+  visibility: visible !important;
+}
+
+@media (min-width: 640px) {
+  .anycoin-payment-item {
+    padding: 1rem;
+  }
+}
+
+.anycoin-payment-item:hover {
+  background: rgba(241, 245, 249, 0.8); 
+}
+
+.anycoin-payment-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+}
+
+.anycoin-payment-item-label {
+  display: flex;
+  align-items: center;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--anycoin-text-muted);
+}
+
+@media (min-width: 640px) {
+  .anycoin-payment-item-label {
+    font-size: 0.875rem;
+  }
+}
+
+.anycoin-payment-item-icon {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.5rem;
+  color: var(--anycoin-text-muted);
+}
+
+@media (min-width: 640px) {
+  .anycoin-payment-item-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-right: 0.75rem;
+  }
+}
+
+.anycoin-payment-item-value {
+  font-size: 1rem;
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Consolas,
+    'Liberation Mono', Menlo, monospace;
+  color: var(--anycoin-primary);
+  margin: 0.25rem 0;
+  word-break: break-all;
+  line-height: 1.4;
+}
+
+@media (min-width: 640px) {
+  .anycoin-payment-item-value {
+    font-size: 1.125rem;
+  }
+}
+
+.anycoin-payment-item-subvalue {
+  font-size: 0.75rem;
+  color: var(--anycoin-text-muted);
+  margin: 0;
+}
+
+
+.anycoin-asset-selector {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  background: rgba(248, 250, 252, 0.8);
+  border-radius: var(--anycoin-radius-sm);
+  padding: 0.25rem;
+}
+
+.anycoin-asset-button {
+  flex: 1;
+  padding: 0.5rem 0.75rem;
+  border: none;
+  background: transparent;
+  color: var(--anycoin-text-muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+  border-radius: calc(var(--anycoin-radius-sm) - 2px);
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.anycoin-asset-button.active {
+  background: white;
+  color: var(--anycoin-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.anycoin-asset-button:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.anycoin-asset-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  .anycoin-asset-button {
+    font-size: 0.75rem;
+    padding: 0.375rem 0.5rem;
+  }
+
+  .anycoin-asset-icon {
+    width: 1rem;
+    height: 1rem;
+  }
+}
+
+
+.anycoin-copy-button {
+  background: transparent;
+  border: none;
+  color: var(--anycoin-text-muted);
+  padding: 0.375rem;
+  border-radius: 0.375rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (min-width: 640px) {
+  .anycoin-copy-button {
+    padding: 0.5rem;
+  }
+}
+
+.anycoin-copy-button:hover {
+  background: var(--anycoin-border-light);
+  color: var(--anycoin-text);
+}
+
+.anycoin-copy-button.copied {
+  color: var(--anycoin-success);
+}
+
+.anycoin-copy-button.error {
+  color: #dc2626; 
+}
+
+.anycoin-copy-icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-copy-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+}
+
+.anycoin-alert {
+  padding: 0.875rem;
+  border-radius: var(--anycoin-radius-sm);
+  border: 1px solid;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+@media (min-width: 640px) {
+  .anycoin-alert {
+    padding: 1rem;
+    gap: 0.75rem;
+    font-size: 0.875rem;
+  }
+}
+
+.anycoin-alert.info {
+  background: #f0f9ff; 
+  border-color: #7dd3fc; 
+  color: #075985; 
+}
+
+.anycoin-alert.warning {
+  background: #fffbeb; 
+  border-color: #fbbf24; 
+  color: #92400e; 
+}
+
+.anycoin-alert-icon {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-alert-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+}
+
+.anycoin-status-indicator {
+  padding: 0.875rem;
+  border: 2px dashed;
+  border-radius: var(--anycoin-radius-sm);
+  display: flex;
+  align-items: center;
+  font-size: 0.8rem;
+  font-weight: 500;
+  margin-bottom: 1rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-status-indicator {
+    padding: 1rem;
+    font-size: 0.875rem;
+    margin-bottom: 1.5rem;
+  }
+}
+
+.anycoin-status-indicator.pending {
+  background: #f8fafc; 
+  border-color: #94a3b8; 
+  color: #475569; 
+}
+
+.anycoin-status-indicator.waiting {
+  background: #fffbeb; 
+  border-color: #fbbf24; 
+  color: #92400e; 
+}
+
+.anycoin-status-indicator.confirmed {
+  background: #ecfdf5; 
+  border-color: #34d399; 
+  color: #065f46; 
+}
+
+.anycoin-status-indicator.error {
+  background: #fef2f2; 
+  border-color: #f87171; 
+  color: #991b1b; 
+}
+
+.anycoin-status-indicator.failed {
+  background: #fef2f2; 
+  border-color: #f87171; 
+  color: #991b1b; 
+}
+
+.anycoin-status-indicator.detected {
+  background: #fef3c7; 
+  border-color: #f59e0b; 
+  color: #92400e; 
+}
+
+.anycoin-status-icon {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.5rem;
+  flex-shrink: 0;
+}
+
+@media (min-width: 640px) {
+  .anycoin-status-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-right: 0.75rem;
+  }
+}
+
+body .woocommerce-anycoin-payment .anycoin-button,
+.woocommerce-anycoin-payment .anycoin-button {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 0.75rem 1.5rem !important;
+  font-size: 0.875rem !important;
+  font-weight: 500 !important;
+  line-height: 1.5 !important;
+  border-radius: var(--anycoin-radius-sm) !important;
+  border: 1px solid transparent !important;
+  cursor: pointer !important;
+  transition: all 0.2s ease !important;
+  text-decoration: none !important;
+  text-align: center !important;
+  min-height: 2.5rem !important;
+  box-shadow: none !important;
+}
+
+@media (min-width: 640px) {
+  .anycoin-button {
+    padding: 0.75rem 2rem;
+    font-size: 1rem;
+    min-height: 2.75rem;
+  }
+}
+
+body .woocommerce-anycoin-payment .anycoin-button.primary,
+.woocommerce-anycoin-payment .anycoin-button.primary {
+  background: var(--anycoin-primary) !important;
+  color: white !important;
+}
+
+body .woocommerce-anycoin-payment .anycoin-button.primary:hover,
+.woocommerce-anycoin-payment .anycoin-button.primary:hover {
+  background: var(--anycoin-primary-hover) !important;
+}
+
+body .woocommerce-anycoin-payment .anycoin-button.secondary,
+.woocommerce-anycoin-payment .anycoin-button.secondary {
+  background: var(--anycoin-secondary) !important;
+  color: white !important;
+}
+
+body .woocommerce-anycoin-payment .anycoin-button.secondary:hover,
+.woocommerce-anycoin-payment .anycoin-button.secondary:hover {
+  background: var(--anycoin-secondary-hover) !important;
+}
+
+.anycoin-button.outline {
+  background: transparent;
+  color: var(--anycoin-text);
+  border-color: var(--anycoin-border);
+}
+
+.anycoin-button.outline:hover {
+  background: rgba(248, 250, 252, 1); 
+}
+
+.anycoin-button.full {
+  width: 100%;
+}
+
+.anycoin-right-column {
+  display: contents; 
+}
+
+@media (min-width: 1024px) {
+  .anycoin-right-column {
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+  }
+}
+
+.anycoin-qr-container {
+  text-align: center;
+}
+
+.anycoin-qr-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-qr-header {
+    margin-bottom: 1.5rem;
+  }
+}
+
+.anycoin-qr-icon {
+  width: 2rem;
+  height: 2rem;
+  color: var(--anycoin-text-muted);
+  margin-bottom: 0.5rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-qr-icon {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+
+.anycoin-qr-wrapper {
+  padding: 0.5rem;
+  background: white;
+  border: 1px solid var(--anycoin-border-light);
+  border-radius: var(--anycoin-radius-sm);
+  box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.06);
+  display: inline-block;
+  margin-bottom: 1rem;
+}
+
+.anycoin-qr-code {
+  border-radius: 0.375rem;
+  width: 150px;
+  height: 150px;
+  max-width: 100%;
+  height: auto;
+}
+
+@media (min-width: 480px) {
+  .anycoin-qr-code {
+    width: 180px;
+    height: 180px;
+  }
+}
+
+@media (min-width: 640px) {
+  .anycoin-qr-code {
+    width: 200px;
+    height: 200px;
+  }
+}
+
+.anycoin-qr-instruction {
+  font-size: 0.8rem;
+  color: var(--anycoin-text-muted);
+  margin: 0;
+}
+
+@media (min-width: 640px) {
+  .anycoin-qr-instruction {
+    font-size: 0.875rem;
+  }
+}
+
+#qr-code-container {
+  position: relative;
+  display: inline-block;
+}
+
+#qr-code-container canvas,
+#qr-code-container img {
+  display: block;
+  margin: 0 auto;
+  border-radius: 8px;
+}
+
+.qr-logo {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 40px;
+  height: 40px;
+  background: white;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  border: 2px solid white;
+  z-index: 10;
+}
+
+@media (min-width: 480px) {
+  .qr-logo {
+    width: 44px;
+    height: 44px;
+    padding: 7px;
+  }
+}
+
+@media (min-width: 640px) {
+  .qr-logo {
+    width: 48px;
+    height: 48px;
+    padding: 8px;
+  }
+}
+
+.qr-logo img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: contain;
+}
+
+.anycoin-deeplink-actions {
+  margin: 16px 0;
+}
+
+.anycoin-deeplink-actions .anycoin-button {
+  margin: 0 4px;
+  font-size: 0.75rem;
+  padding: 8px 16px;
+}
+
+@media (min-width: 640px) {
+  .anycoin-deeplink-actions .anycoin-button {
+    font-size: 0.875rem;
+    padding: 10px 20px;
+  }
+}
+
+.anycoin-instructions {
+  counter-reset: step-counter;
+}
+
+.anycoin-instructions ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.anycoin-instructions li {
+  counter-increment: step-counter;
+  padding-left: 1rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--anycoin-text-muted);
+  line-height: 1.5;
+  position: relative;
+}
+
+@media (min-width: 640px) {
+  .anycoin-instructions li {
+    padding-left: 1.25rem;
+    margin-bottom: 0.625rem;
+    font-size: 0.875rem;
+  }
+}
+
+.anycoin-instructions li::before {
+  content: counter(step-counter);
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: var(--anycoin-primary);
+  color: white;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.6rem;
+  font-weight: 600;
+}
+
+@media (min-width: 640px) {
+  .anycoin-instructions li::before {
+    width: 1rem;
+    height: 1rem;
+    font-size: 0.75rem;
+  }
+}
+
+.anycoin-footer {
+  margin-top: 2rem;
+  text-align: center;
+}
+
+@media (min-width: 640px) {
+  .anycoin-footer {
+    margin-top: 3rem;
+  }
+}
+
+.anycoin-footer-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-footer-buttons {
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 2rem;
+  }
+}
+
+.anycoin-footer-text {
+  font-size: 0.75rem;
+  color: var(--anycoin-text-light);
+  margin: 0;
+}
+
+.anycoin-footer-text a {
+  color: var(--anycoin-text-muted);
+  text-decoration: underline;
+  transition: color 0.2s ease;
+}
+
+.anycoin-footer-text a:hover {
+  color: var(--anycoin-text);
+}
+
+.anycoin-powered-by {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--anycoin-border-light);
+}
+
+.anycoin-powered-by span {
+  font-size: 0.75rem;
+  color: var(--anycoin-text-light);
+  font-weight: 400;
+}
+
+.anycoin-footer-logo {
+  height: 1.25rem;
+  width: auto;
+  opacity: 0.8;
+}
+
+@media (min-width: 640px) {
+  .anycoin-powered-by span {
+    font-size: 0.875rem;
+  }
+
+  .anycoin-footer-logo {
+    height: 1.5rem;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.anycoin-spinner {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid transparent;
+  border-top: 2px solid currentColor;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+  margin-right: 0.5rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-spinner {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+}
+
+
+.anycoin-test-mode-notice {
+  background: #fef3c7; 
+  border: 1px solid #fbbf24; 
+  color: #92400e; 
+  padding: 0.875rem;
+  border-radius: var(--anycoin-radius-sm);
+  margin-bottom: 1.5rem;
+  text-align: center;
+  font-weight: 500;
+  font-size: 0.875rem;
+}
+
+@media (min-width: 640px) {
+  .anycoin-test-mode-notice {
+    padding: 1rem;
+    margin-bottom: 2rem;
+    font-size: 1rem;
+  }
+}
+
+.anycoin-progress {
+  width: 100%;
+  height: 0.5rem;
+  background: var(--anycoin-border-light);
+  border-radius: 0.25rem;
+  overflow: hidden;
+  margin: 1rem 0;
+}
+
+.anycoin-progress-bar {
+  height: 100%;
+  background: var(--anycoin-success);
+  transition: width 0.3s ease;
+  border-radius: 0.25rem;
+}
+
+.anycoin-asset-id {
+  font-size: 0.7rem;
+  color: var(--anycoin-text-light);
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Consolas,
+    'Liberation Mono', Menlo, monospace;
+  margin-top: 0.25rem;
+  word-break: break-all;
+}
+
+@media (min-width: 640px) {
+  .anycoin-asset-id {
+    font-size: 0.75rem;
+  }
+}
+
+.anycoin-status-note {
+  margin-top: 0.75rem;
+  padding: 0.75rem 1rem;
+  background-color: rgba(16, 185, 129, 0.05);
+  border: 1px solid rgba(16, 185, 129, 0.2);
+  border-radius: var(--anycoin-radius-sm);
+  border-left: 4px solid var(--anycoin-success);
+}
+
+@media (min-width: 640px) {
+  .anycoin-status-note {
+    padding: 1rem 1.25rem;
+  }
+}
+
+.anycoin-status-note p {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--anycoin-text);
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+@media (min-width: 640px) {
+  .anycoin-status-note p {
+    font-size: 0.9375rem;
+  }
+}
+
+.wp-block-woocommerce-checkout .anycoin-payment-method-description {
+  margin: 0.5rem 0;
+  font-size: 0.875rem;
+  color: var(--anycoin-text-muted);
+  line-height: 1.5;
+}
+
+.wp-block-woocommerce-checkout .anycoin-payment-icon {
+  height: 24px;
+  width: auto;
+  float: right;
+  margin-left: 0.5rem;
+}
+
+.wc-block-components-radio-control__option .anycoin-payment-icon {
+  height: 20px;
+  width: auto;
+  margin-left: 0.5rem;
+}
+
+body .woocommerce-anycoin-payment *,
+.woocommerce-anycoin-payment * {
+  box-sizing: border-box !important;
+}
+
+body .woocommerce-anycoin-payment a,
+.woocommerce-anycoin-payment a {
+  text-decoration: none !important;
+}
+
+body .woocommerce-anycoin-payment input,
+body .woocommerce-anycoin-payment button,
+.woocommerce-anycoin-payment input,
+.woocommerce-anycoin-payment button {
+  border-radius: var(--anycoin-radius-sm) !important;
+  border: 1px solid var(--anycoin-border) !important;
+  outline: none !important;
+}
+
+body .woocommerce-anycoin-payment .anycoin-payment-container,
+.woocommerce-anycoin-payment .anycoin-payment-container {
+  max-width: 80rem !important;
+  margin: 0 auto !important;
+  padding: 0 !important;
+  background: transparent !important;
+}
+
+.asset-details {
+}
+
+.anycoin-asset-selector {
+  display: flex !important;
+  gap: 0.5rem !important;
+  margin-bottom: 1rem !important;
+}
