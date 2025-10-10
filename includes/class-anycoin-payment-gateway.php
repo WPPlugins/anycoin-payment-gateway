@@ -297,7 +297,14 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 
 		return [
 			'result'   => 'success',
-			'redirect' => add_query_arg( [ 'order_id' => $order_id ], WC()->api_request_url( 'anycoin_payment_page' ) ),
+			'redirect' => add_query_arg(
+				[
+					'order_id' => $order_id,
+					'key'      => $order->get_order_key(),
+					'_wpnonce' => wp_create_nonce( 'anycoin_payment_page' ),
+				],
+				WC()->api_request_url( 'anycoin_payment_page' )
+			),
 		];
 	}
 

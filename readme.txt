@@ -5,7 +5,7 @@ Tags: payments, crypto, woocommerce, anycoin, zano
 Requires at least: 6.2  
 Tested up to: 6.8  
 Requires PHP: 7.4  
-Stable tag: 1.0.2  
+Stable tag: 1.0.3  
 License: GPLv2 or later  
 License URI: https://www.gnu.org/licenses/gpl-2.0.html  
 
@@ -77,6 +77,9 @@ The plugin itself doesn't charge fees. You only pay standard network transaction
 4. Plugin configuration settings  
 
 == Changelog ==
+
+= 1.0.3 =  
+* Minor Fixes
 
 = 1.0.2 =  
 * Image Fixes
