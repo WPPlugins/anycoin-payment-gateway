@@ -5,7 +5,7 @@ Tags: payments, crypto, woocommerce, anycoin, zano
 Requires at least: 6.2  
 Tested up to: 6.8  
 Requires PHP: 7.4  
-Stable tag: 1.0.3  
+Stable tag: 1.0.4  
 License: GPLv2 or later  
 License URI: https://www.gnu.org/licenses/gpl-2.0.html  
 
@@ -78,6 +78,9 @@ The plugin itself doesn't charge fees. You only pay standard network transaction
 
 == Changelog ==
 
+= 1.0.4 =  
+* Minor Fixes
+
 = 1.0.3 =  
 * Minor Fixes
 
@@ -95,6 +98,10 @@ The plugin itself doesn't charge fees. You only pay standard network transaction
 == Privacy Policy ==
 
 This plugin connects to external blockchain nodes to verify payments using publicly available blockchain data. No personal customer information is transmitted to external services.
+
+== Videos ==
+
+https://www.youtube.com/watch?v=fcSA3eUwNPo 
 
 == External Services ==
 
