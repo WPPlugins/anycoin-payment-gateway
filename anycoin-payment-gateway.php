@@ -4,7 +4,7 @@
  * Plugin Name: AnyCoin Payment Gateway
  * Plugin URI: https://acceptanycoin.com/plugins/payment-gateway
  * Description: A non-custodial payment processor for WordPress/WooCommerce that allows merchants to accept cryptocurrency with AnyCoin.
- * Version: 1.0.4
+ * Version: 1.0.5
  * Author: AnyCoin Team
  * Author URI: https://acceptanycoin.com/about
  * License: GPLv2 or later
@@ -51,7 +51,7 @@ if ( file_exists( __DIR__ . '/vendor/autoload.php' ) ) {
 }
 
 // Define plugin constants.
-define( 'ANYCOIN_PAYMENT_VERSION', '1.0.4' );
+define( 'ANYCOIN_PAYMENT_VERSION', '1.0.5' );
 define( 'ANYCOIN_PAYMENT_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ANYCOIN_PAYMENT_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ANYCOIN_PAYMENT_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -335,6 +335,15 @@ final class AnyCoin_Payment_Plugin {
 	 * @return array
 	 */
 	public function add_cron_schedules( $schedules ) {
+		if ( ! class_exists( 'AnyCoin_Cron_Manager' ) ) {
+			$cron_manager_file = ANYCOIN_PAYMENT_PLUGIN_DIR . 'includes/utilities/class-anycoin-cron-manager.php';
+			if ( file_exists( $cron_manager_file ) ) {
+				require_once $cron_manager_file;
+			} else {
+				return $schedules;
+			}
+		}
+
 		return AnyCoin_Cron_Manager::add_custom_cron_intervals( $schedules );
 	}
 
