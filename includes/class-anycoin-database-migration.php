@@ -18,8 +18,11 @@ class AnyCoin_Database_Migration {
 
 	/**
 	 * Current database version.
+	 *
+	 * 1.4.0: Zano HF6 - unique constraint moved from tx_hash to
+	 * (tx_hash, payment_id) so one transaction can pay multiple orders.
 	 */
-	const DB_VERSION = '1.3.0';
+	const DB_VERSION = '1.4.0';
 
 	/**
 	 * Run database migrations.

@@ -255,7 +255,7 @@ class AnyCoin_Utilities {
 					$asset_symbol           = $verification_result['asset_symbol'] ?? 'Unknown';
 					$asset_id               = $verification_result['asset_id'] ?? '';
 					$verification_method    = $verification_result['verification_method'] ?? 'unknown';
-					$required_confirmations = intval( $gateway_settings['required_confirmations'] ?? 10 );
+					$required_confirmations = intval( $gateway_settings['confirmations'] ?? 10 );
 
 					$new_status = ( $verified_confirmations >= $required_confirmations ) ? 'confirmed' : 'processing';
 
@@ -421,25 +421,100 @@ class AnyCoin_Utilities {
 				)
 			);
 
+			$expected_payment_id = strtolower( (string) $payment_id );
+			$record_asset_id     = ( $payment_record && ! empty( $payment_record->asset_id ) ) ? $payment_record->asset_id : null;
+
+			// Intrinsic-PID claims (HF6) were already verified against
+			// node-decrypted output data at claim time. The external decode API
+			// cannot see intrinsic PIDs and the recent-blocks fallback only
+			// covers ~5 blocks, so re-verifying the identifier here would
+			// wrongly fail genuinely paid orders - skip straight to 'valid' and
+			// let explorer confirmations drive completion.
+			if ( $payment_record ) {
+				$claimed_method = (string) get_post_meta( (int) $payment_record->order_id, '_anycoin_verification_method', true );
+				if ( strpos( $claimed_method, 'intrinsic' ) !== false ) {
+					$record_amount = ! empty( $payment_record->received_amount )
+						? floatval( $payment_record->received_amount )
+						: floatval( $expected_amount );
+
+					return [
+						'status'              => 'valid',
+						'message'             => 'Payment previously verified via intrinsic payment ID (HF6)',
+						'payment_id_verified' => true,
+						'amount_verified'     => true,
+						'asset_verified'      => true,
+						'confirmations'       => intval( $payment_record->confirmations ?? 0 ),
+						'received_amount'     => $record_amount,
+						'expected_amount'     => floatval( $expected_amount ),
+						'asset_id'            => $record_asset_id ? $record_asset_id : AnyCoin_Constants::ZANO_ASSET_ID,
+						'asset_symbol'        => $payment_record->asset_symbol ? $payment_record->asset_symbol : 'ZANO',
+						'verification_method' => $claimed_method,
+					];
+				}
+			}
+
 			$payment_verification = $api_instance->verify_payment_id( $tx_hash );
 
-			if ( is_wp_error( $payment_verification ) ) {
-				return [
-					'status'  => 'error',
-					'message' => $payment_verification->get_error_message(),
-				];
+			$matched_payment = null;
+			if ( ! is_wp_error( $payment_verification ) ) {
+				$matched_payment = AnyCoin_API::extract_payment_for_pid( $payment_verification, $expected_payment_id, $record_asset_id );
 			}
 
-			$tx_payment_id = $payment_verification['paymentId'] ?? '';
+			$tx_seen_in_recent = false;
 
-			if ( $tx_payment_id !== $payment_id ) {
+			if ( null === $matched_payment ) {
+				// HF6 fallback: the external decode API cannot read intrinsic
+				// per-output payment IDs, so re-check recent outputs from the
+				// node, which decrypts intrinsic PIDs with the view key.
+				$recent_transactions = $api_instance->get_recent_transactions();
+				if ( ! is_wp_error( $recent_transactions ) ) {
+					foreach ( $recent_transactions as $recent_tx ) {
+						if ( ( $recent_tx['tx_hash'] ?? '' ) !== $tx_hash ) {
+							continue;
+						}
+						$tx_seen_in_recent = true;
+						if ( null !== $record_asset_id && ( $recent_tx['asset_id'] ?? '' ) !== $record_asset_id ) {
+							continue;
+						}
+						$recent_pid = (string) ( $recent_tx['payment_id'] ?? '' );
+						if ( '' !== $recent_pid && hash_equals( $expected_payment_id, $recent_pid ) ) {
+							$matched_payment = [
+								'paymentId' => $recent_pid,
+								'amount'    => floatval( $recent_tx['amount'] ?? 0 ),
+							];
+							self::log( 'info', 'Zano: Verified transaction ' . $tx_hash . ' via intrinsic payment ID (HF6)' );
+							break;
+						}
+					}
+				}
+			}
+
+			if ( null === $matched_payment ) {
+				if ( is_wp_error( $payment_verification ) ) {
+					return [
+						'status'  => 'error',
+						'message' => $payment_verification->get_error_message(),
+					];
+				}
+
+				if ( ! $tx_seen_in_recent ) {
+					// Inconclusive, not a mismatch: the tx has left the
+					// recent-blocks window, so the identifier cannot be
+					// re-checked. Returning 'invalid' here would count a
+					// failure strike against a possibly-paid order.
+					return [
+						'status'  => 'error',
+						'message' => 'Transaction outside recent-blocks window; identifier re-check inconclusive',
+					];
+				}
+
 				return [
 					'status'  => 'invalid',
-					'message' => sprintf( 'Payment ID mismatch: expected %s, got %s', $payment_id, $tx_payment_id ),
+					'message' => sprintf( 'Payment ID mismatch: expected %s, no matching payment found in transaction', $payment_id ),
 				];
 			}
 
-			$received_amount       = floatval( $payment_verification['amount'] ?? 0 );
+			$received_amount       = floatval( $matched_payment['amount'] ?? 0 );
 			$expected_amount_float = floatval( $expected_amount );
 
 			$is_fusd = false;
@@ -461,9 +536,31 @@ class AnyCoin_Utilities {
 			);
 
 			if ( $is_fusd ) {
-				self::log( 'info', 'Zano: FUSD transaction detected - skipping amount verification, using identifier verification only' );
-
-				$final_amount = $expected_amount_float;
+				if ( $received_amount > 0 ) {
+					// A real received amount is known (node-decoded) - hold FUSD
+					// to the same tolerance as ZANO instead of skipping it.
+					$fusd_tolerance = max( 0.0001, $expected_amount_float * 0.02 );
+					if ( abs( $received_amount - $expected_amount_float ) > $fusd_tolerance ) {
+						return [
+							'status'  => 'invalid',
+							'message' => sprintf(
+								'FUSD amount mismatch: expected %s, received %s (tolerance: %s)',
+								$expected_amount_float,
+								$received_amount,
+								$fusd_tolerance
+							),
+						];
+					}
+					$final_amount = $received_amount;
+				} else {
+					// No decoded amount available (legacy decode API returns none
+					// for FUSD) - keep the amount recorded at claim time rather
+					// than fabricating a full payment.
+					self::log( 'info', 'Zano: FUSD transaction - no decoded amount available, using identifier verification only' );
+					$final_amount = ! empty( $payment_record->received_amount )
+						? floatval( $payment_record->received_amount )
+						: $expected_amount_float;
+				}
 
 				if ( $payment_record ) {
 					$update_data = [

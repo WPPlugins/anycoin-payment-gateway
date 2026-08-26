@@ -46,7 +46,9 @@ class AnyCoin_Database_Manager {
 	 * @return string Schema SQL.
 	 */
 	private static function get_schema_sql( $table_name, $charset_collate ) {
-		return "CREATE TABLE IF NOT EXISTS $table_name (
+		// No IF NOT EXISTS: dbDelta cannot parse it (it captures 'IF' as the
+		// table name) and would never diff/alter an existing table.
+		return "CREATE TABLE $table_name (
             id mediumint(9) NOT NULL AUTO_INCREMENT,
             order_id bigint(20) NOT NULL,
             payment_id varchar(64) NOT NULL,
@@ -70,7 +72,7 @@ class AnyCoin_Database_Manager {
             KEY payment_id (payment_id),
             KEY status (status),
             KEY asset_id (asset_id),
-            UNIQUE KEY tx_hash (tx_hash)
+            UNIQUE KEY tx_hash_pid (tx_hash(40),payment_id(24))
         ) $charset_collate;";
 	}
 
@@ -114,11 +116,78 @@ class AnyCoin_Database_Manager {
 
 		$table_name      = self::get_table_name();
 		$charset_collate = $wpdb->get_charset_collate();
-		$sql             = self::get_schema_sql( $table_name, $charset_collate );
+
+		$sql = self::get_schema_sql( $table_name, $charset_collate );
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         // phpcs:ignore WordPress.DB.RestrictedFunctions.dbDelta_DBDelta -- WordPress-provided migration helper for custom tables.
 		dbDelta( $sql );
+
+		// Add the new composite index before dropping the legacy one, so the
+		// table is never left without a unique constraint.
+		self::ensure_tx_hash_pid_unique_index();
+		self::drop_legacy_tx_hash_unique_index();
+
 		return true;
+	}
+
+	/**
+	 * Ensure the (tx_hash, payment_id) unique index exists.
+	 *
+	 * Explicit and idempotent: it also repairs tables where dbDelta failed to
+	 * add the index (e.g. while duplicate rows still existed).
+	 */
+	private static function ensure_tx_hash_pid_unique_index() {
+		global $wpdb;
+
+		$table_name = self::get_table_name();
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time schema inspection during migration; safe table name.
+		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table_name ) ) ) === $table_name;
+		if ( ! $table_exists ) {
+			return;
+		}
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Safe table identifier; index inspection during migration.
+		$index = $wpdb->get_results( "SHOW INDEX FROM {$table_name} WHERE Key_name = 'tx_hash_pid'" );
+		if ( ! empty( $index ) ) {
+			return;
+		}
+
+		self::log_debug( 'Adding unique index tx_hash_pid for HF6 multi-payment support' );
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.NotPrepared -- Controlled schema migration; safe table name.
+		$wpdb->query( "ALTER TABLE {$table_name} ADD UNIQUE KEY tx_hash_pid (tx_hash(40),payment_id(24))" );
+	}
+
+	/**
+	 * Drop the pre-HF6 single-column unique index on tx_hash if present.
+	 *
+	 * Since Zano HF6, one transaction may pay multiple orders with different
+	 * payment IDs, so uniqueness is enforced on (tx_hash, payment_id) instead
+	 * (see get_schema_sql). dbDelta adds new indexes but never removes old
+	 * ones, hence this explicit drop.
+	 */
+	private static function drop_legacy_tx_hash_unique_index() {
+		global $wpdb;
+
+		$table_name = self::get_table_name();
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time schema inspection during migration; safe table name.
+		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table_name ) ) ) === $table_name;
+		if ( ! $table_exists ) {
+			return;
+		}
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Safe table identifier; index inspection during migration.
+		$legacy_index = $wpdb->get_results( "SHOW INDEX FROM {$table_name} WHERE Key_name = 'tx_hash'" );
+		if ( empty( $legacy_index ) ) {
+			return;
+		}
+
+		self::log_debug( 'Dropping legacy unique index tx_hash for HF6 multi-payment support' );
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.NotPrepared -- Controlled schema migration; safe table name.
+		$wpdb->query( "ALTER TABLE {$table_name} DROP INDEX tx_hash" );
 	}
 
 	/**
@@ -138,11 +207,19 @@ class AnyCoin_Database_Manager {
         // phpcs:ignore WordPress.DB.RestrictedFunctions.dbDelta_DBDelta -- WordPress-provided migration helper for custom tables.
 		dbDelta( $sql );
 
+		// Retry after duplicate cleanup: the ADD UNIQUE can only succeed once
+		// same-(tx_hash, payment_id) duplicate rows are resolved.
+		self::ensure_tx_hash_pid_unique_index();
+
 		return true;
 	}
 
 	/**
 	 * Handle duplicate transaction hashes.
+	 *
+	 * Duplicates are grouped by (tx_hash, payment_id): since Zano HF6 a single
+	 * transaction may legitimately pay multiple orders with different payment
+	 * IDs, so only same-tx same-PID records are real duplicates.
 	 *
 	 * @return bool True on success.
 	 */
@@ -154,9 +231,9 @@ class AnyCoin_Database_Manager {
 		$duplicates = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 			$wpdb->prepare(
                 // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table name is constructed from $wpdb->prefix and known constant.
-				'SELECT tx_hash, COUNT(*) as count FROM ' . $table_name . ' 
-                 WHERE tx_hash IS NOT NULL 
-                 GROUP BY tx_hash 
+				'SELECT tx_hash, payment_id, COUNT(*) as count FROM ' . $table_name . '
+                 WHERE tx_hash IS NOT NULL
+                 GROUP BY tx_hash, payment_id
                  HAVING COUNT(*) > %d',
 				1
 			)
@@ -174,8 +251,9 @@ class AnyCoin_Database_Manager {
 
 			$records = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 				$wpdb->prepare(
-					'SELECT id, order_id, status, created_at FROM ' . $table_name . ' WHERE tx_hash = %s ORDER BY created_at ASC', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Safe table identifier.
-					$duplicate->tx_hash
+					'SELECT id, order_id, status, created_at FROM ' . $table_name . ' WHERE tx_hash = %s AND payment_id = %s ORDER BY created_at ASC', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Safe table identifier.
+					$duplicate->tx_hash,
+					$duplicate->payment_id
 				)
 			);
 
@@ -420,14 +498,32 @@ class AnyCoin_Database_Manager {
 	/**
 	 * Check if a transaction hash is already used by a different payment record.
 	 *
-	 * @param string $tx_hash            Transaction hash.
-	 * @param int    $exclude_payment_id Payment ID to exclude.
+	 * When $payment_id is given, the check is scoped to the same tx+payment ID
+	 * combination: since Zano HF6 one transaction may legitimately pay multiple
+	 * orders with different payment IDs.
+	 *
+	 * @param string      $tx_hash            Transaction hash.
+	 * @param int         $exclude_payment_id Payment record ID to exclude.
+	 * @param string|null $payment_id         Payment ID (hex) to scope the check to.
 	 * @return bool True if used elsewhere.
 	 */
-	public static function is_tx_hash_used_elsewhere( $tx_hash, $exclude_payment_id ) {
+	public static function is_tx_hash_used_elsewhere( $tx_hash, $exclude_payment_id, $payment_id = null ) {
 		global $wpdb;
 		$table_name = self::get_table_name();
-		$count      = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+		if ( null !== $payment_id && '' !== $payment_id ) {
+			$count = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+				$wpdb->prepare(
+					'SELECT COUNT(*) FROM ' . $table_name . ' WHERE tx_hash = %s AND payment_id = %s AND id != %d', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Safe table identifier
+					$tx_hash,
+					$payment_id,
+					$exclude_payment_id
+				)
+			);
+			return intval( $count ) > 0;
+		}
+
+		$count = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 			$wpdb->prepare(
 				'SELECT COUNT(*) FROM ' . $table_name . ' WHERE tx_hash = %s AND id != %d', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Safe table identifier
 				$tx_hash,
@@ -501,7 +597,7 @@ class AnyCoin_Database_Manager {
 		global $wpdb;
 		$table_name = self::get_table_name();
 		$rows       = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-			'SELECT tx_hash FROM ' . $table_name . ' WHERE tx_hash IS NOT NULL GROUP BY tx_hash HAVING COUNT(*) > 1', // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared
+			'SELECT tx_hash FROM ' . $table_name . ' WHERE tx_hash IS NOT NULL GROUP BY tx_hash, payment_id HAVING COUNT(*) > 1', // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared
 			ARRAY_A
 		);
 		return array_map(

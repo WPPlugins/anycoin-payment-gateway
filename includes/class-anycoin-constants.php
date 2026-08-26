@@ -16,7 +16,7 @@ defined( 'ABSPATH' ) || exit;
 final class AnyCoin_Constants {
 
 	// Plugin Meta.
-	const PLUGIN_VERSION    = '1.0.0';
+	const PLUGIN_VERSION    = '1.1.0';
 	const MIN_PHP_VERSION   = '7.3';
 	const MIN_WC_VERSION    = '3.0.0';
 	const TESTED_WC_VERSION = '8.5.2';

@@ -3,9 +3,9 @@ Contributors: AnyCoin
 Donate link: https://acceptanycoin.com  
 Tags: payments, crypto, woocommerce, anycoin, zano
 Requires at least: 6.2  
-Tested up to: 6.8  
+Tested up to: 7.1
 Requires PHP: 7.4  
-Stable tag: 1.0.5  
+Stable tag: 1.1.0
 License: GPLv2 or later  
 License URI: https://www.gnu.org/licenses/gpl-2.0.html  
 
@@ -78,7 +78,18 @@ The plugin itself doesn't charge fees. You only pay standard network transaction
 
 == Changelog ==
 
-= 1.0.5 =  
+= 1.1.0 =
+* Zano Hard Fork 6 (HF6) support: payments are now matched using intrinsic per-output payment IDs decoded directly from the Zano node
+* A single transaction can now pay multiple orders with different payment IDs and assets, as allowed after HF6
+* Safe handling of 64-bit payment IDs in node responses
+* Database migration: transaction uniqueness is now enforced per transaction + payment ID instead of per transaction
+* Security: payment amounts are now always computed server-side and FUSD payments are amount-verified like ZANO
+* Fixed: transactions are only matched against the asset the order expects
+* Fixed: intrinsically verified payments are no longer re-verified through the external API, preventing paid orders from being marked failed
+* Fixed: the status update task now honors the configured confirmation threshold
+* Note: the configured Zano node must run version 2.2.1.501 or newer
+
+= 1.0.5 =
 * Minor Fixes
 
 = 1.0.4 =  

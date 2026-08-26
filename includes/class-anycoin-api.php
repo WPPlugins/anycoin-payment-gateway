@@ -142,6 +142,9 @@ class AnyCoin_API {
 	/**
 	 * Generate a unique payment ID.
 	 *
+	 * 8 bytes (16 hex chars) - the maximum size supported by integrated
+	 * addresses and intrinsic payment IDs since Zano HF6.
+	 *
 	 * @return string Unique payment ID.
 	 */
 	public function generate_payment_id() {
@@ -232,7 +235,7 @@ class AnyCoin_API {
 			}
 
 			$body = wp_remote_retrieve_body( $response );
-			$data = json_decode( $body, true );
+			$data = json_decode( $body, true, 512, JSON_BIGINT_AS_STRING );
 
 			if ( json_last_error() !== JSON_ERROR_NONE ) {
 				$this->log( 'Invalid JSON response from payment ID verification API' );
@@ -321,7 +324,9 @@ class AnyCoin_API {
 				return new WP_Error( 'api_error', sprintf( 'API request failed with code %s', $http_code ) );
 			}
 
-			$data = json_decode( $response, true );
+			// JSON_BIGINT_AS_STRING keeps 64-bit intrinsic payment IDs exact (HF6);
+			// values >= 2^63 would otherwise be truncated to floats by json_decode.
+			$data = json_decode( $response, true, 512, JSON_BIGINT_AS_STRING );
 
 			if ( null === $data ) {
 				$this->log( 'Transaction response JSON decoding failed' );
@@ -345,11 +350,16 @@ class AnyCoin_API {
 	/**
 	 * Process transaction outputs into a standardized format.
 	 *
+	 * Since Zano HF6, each output can carry its own intrinsic payment ID and a
+	 * single transaction may contain multiple payments with different payment
+	 * IDs and assets. Outputs are therefore grouped by (tx, asset, payment ID)
+	 * so each group represents one logical payment.
+	 *
 	 * @param array $result API result data.
 	 * @return array Formatted transactions.
 	 */
 	private function process_transaction_outputs( $result ) {
-		$transactions = [];
+		$aggregated = [];
 
 		$this->log( 'Processing API result for transaction lookup.' );
 
@@ -386,13 +396,16 @@ class AnyCoin_API {
 
 				$amount = (float) ( $amount_raw / $asset['divisor'] );
 
+				$intrinsic_pid = self::normalize_intrinsic_payment_id( $output['payment_id'] ?? '' );
+
 				$this->log(
 					sprintf(
-						'Converted amount: %f %s (from %s atomic units) - Asset ID: %s',
+						'Converted amount: %f %s (from %s atomic units) - Asset ID: %s, Intrinsic PID: %s',
 						$amount,
 						$asset['symbol'],
 						$amount_raw,
-						$asset_id
+						$asset_id,
+						( '' !== $intrinsic_pid ) ? $intrinsic_pid : '(none)'
 					)
 				);
 
@@ -402,6 +415,22 @@ class AnyCoin_API {
 					( $blockchain_height - $block_height ) : 0;
 
 				$confirmations = max( 0, $confirmations );
+
+				$group_key = $tx_id . '|' . $asset_id . '|' . $intrinsic_pid;
+
+				if ( isset( $aggregated[ $group_key ] ) ) {
+					$aggregated[ $group_key ]['amount'] += $amount;
+					$this->log(
+						sprintf(
+							'Aggregated additional output for tx %s (asset %s, PID %s), total amount now %f',
+							$tx_id,
+							$asset['symbol'],
+							( '' !== $intrinsic_pid ) ? $intrinsic_pid : '(none)',
+							$aggregated[ $group_key ]['amount']
+						)
+					);
+					continue;
+				}
 
 				$this->log(
 					sprintf(
@@ -415,11 +444,12 @@ class AnyCoin_API {
 					)
 				);
 
-				$transactions[] = [
+				$aggregated[ $group_key ] = [
 					'tx_hash'       => $tx_id,
 					'amount'        => $amount,
 					'asset_id'      => $asset_id,
 					'asset_symbol'  => $asset['symbol'],
+					'payment_id'    => $intrinsic_pid,
 					'confirmations' => $confirmations,
 					'timestamp'     => time(),
 					'is_income'     => true,
@@ -428,8 +458,209 @@ class AnyCoin_API {
 			}
 		}
 
+		$transactions = array_values( $aggregated );
+
 		$this->log( 'Found ' . count( $transactions ) . ' recent transaction outputs' );
 		return $transactions;
+	}
+
+	/**
+	 * Normalize an intrinsic payment ID (HF6) to the 16-char hex format used
+	 * throughout the plugin.
+	 *
+	 * The daemon serializes the 8-byte intrinsic PID as an unsigned 64-bit
+	 * JSON number (decoded to int, float, or decimal string depending on
+	 * magnitude), while wallet APIs use a hex string of the little-endian
+	 * bytes. Zero / empty means "no payment ID" and returns ''.
+	 *
+	 * @param mixed $value Raw payment ID value from an API response.
+	 * @return string 16-char lowercase hex payment ID, or '' if none.
+	 */
+	public static function normalize_intrinsic_payment_id( $value ) {
+		if ( null === $value || '' === $value || 0 === $value || 0.0 === $value || '0' === $value ) {
+			return '';
+		}
+
+		if ( is_int( $value ) ) {
+			$value = (string) $value;
+		} elseif ( is_float( $value ) ) {
+			$value = sprintf( '%.0f', $value );
+		}
+
+		if ( ! is_string( $value ) ) {
+			return '';
+		}
+
+		if ( preg_match( '/^\d+$/', $value ) ) {
+			if ( '' === ltrim( $value, '0' ) ) {
+				return '';
+			}
+			return self::decimal_string_to_le_hex( $value );
+		}
+
+		if ( preg_match( '/^[0-9a-fA-F]{16}$/', $value ) ) {
+			return strtolower( $value );
+		}
+
+		return '';
+	}
+
+	/**
+	 * Convert an unsigned 64-bit decimal string to 16 hex chars of its
+	 * little-endian byte representation (arbitrary precision, no GMP needed).
+	 *
+	 * @param string $decimal Decimal digit string.
+	 * @return string 16-char lowercase hex string.
+	 */
+	private static function decimal_string_to_le_hex( $decimal ) {
+		$bytes = [];
+
+		while ( '' !== $decimal && '0' !== $decimal && count( $bytes ) < 8 ) {
+			$quotient  = '';
+			$remainder = 0;
+			$length    = strlen( $decimal );
+
+			for ( $i = 0; $i < $length; $i++ ) {
+				$acc       = $remainder * 10 + (int) $decimal[ $i ];
+				$digit     = intdiv( $acc, 256 );
+				$remainder = $acc % 256;
+
+				if ( '' !== $quotient || $digit > 0 ) {
+					$quotient .= (string) $digit;
+				}
+			}
+
+			$bytes[] = $remainder;
+			$decimal = ( '' === $quotient ) ? '0' : $quotient;
+		}
+
+		while ( count( $bytes ) < 8 ) {
+			$bytes[] = 0;
+		}
+
+		$hex = '';
+		foreach ( $bytes as $byte ) {
+			$hex .= str_pad( dechex( $byte ), 2, '0', STR_PAD_LEFT );
+		}
+
+		return $hex;
+	}
+
+	/**
+	 * Extract the payment entry matching an expected payment ID from a
+	 * verification API response.
+	 *
+	 * Supports the legacy flat shape ({paymentId, amount}), a multi-payment
+	 * list ({payments: [{paymentId, amount}, ...]}), and the HF6 wallet-style
+	 * shape ({subtransfers_by_pid: [{payment_id, subtransfers: [...]}, ...]}),
+	 * since one transaction may contain multiple payments after HF6.
+	 *
+	 * @param array       $verification        Decoded verification response.
+	 * @param string      $expected_payment_id Expected payment ID (hex).
+	 * @param string|null $asset_id            Asset ID for amount selection (optional).
+	 * @return array|null ['paymentId' => ..., 'amount' => float] or null if no match.
+	 */
+	public static function extract_payment_for_pid( $verification, $expected_payment_id, $asset_id = null ) {
+		if ( ! is_array( $verification ) ) {
+			return null;
+		}
+
+		$expected = strtolower( (string) $expected_payment_id );
+		if ( '' === $expected ) {
+			return null;
+		}
+
+		// HF6 wallet-style: subtransfers_by_pid with per-PID subtransfer lists (atomic units).
+		if ( isset( $verification['subtransfers_by_pid'] ) && is_array( $verification['subtransfers_by_pid'] ) ) {
+			foreach ( $verification['subtransfers_by_pid'] as $entry ) {
+				if ( ! is_array( $entry ) ) {
+					continue;
+				}
+
+				$entry_pid = $entry['payment_id'] ?? '';
+				if ( ! self::payment_id_matches( $entry_pid, $expected ) ) {
+					continue;
+				}
+
+				$amount = 0.0;
+				if ( isset( $entry['subtransfers'] ) && is_array( $entry['subtransfers'] ) ) {
+					foreach ( $entry['subtransfers'] as $subtransfer ) {
+						if ( ! is_array( $subtransfer ) || empty( $subtransfer['is_income'] ) ) {
+							continue;
+						}
+
+						$sub_asset_id = $subtransfer['asset_id'] ?? self::DEFAULT_ZANO_ASSET_ID;
+						if ( null !== $asset_id && '' !== $asset_id && $sub_asset_id !== $asset_id ) {
+							continue;
+						}
+
+						$asset   = self::ASSET_CONFIGS[ $sub_asset_id ] ?? self::ASSET_CONFIGS[ self::DEFAULT_ZANO_ASSET_ID ];
+						$amount += (float) ( ( $subtransfer['amount'] ?? 0 ) / $asset['divisor'] );
+					}
+				}
+
+				return [
+					'paymentId' => $expected,
+					'amount'    => $amount,
+				];
+			}
+
+			return null;
+		}
+
+		// Multi-payment list shape: payments: [{paymentId, amount}, ...] (human units).
+		if ( isset( $verification['payments'] ) && is_array( $verification['payments'] ) ) {
+			foreach ( $verification['payments'] as $entry ) {
+				if ( ! is_array( $entry ) ) {
+					continue;
+				}
+
+				$entry_pid = $entry['paymentId'] ?? ( $entry['payment_id'] ?? '' );
+				if ( ! self::payment_id_matches( $entry_pid, $expected ) ) {
+					continue;
+				}
+
+				if ( null !== $asset_id && '' !== $asset_id && ! empty( $entry['assetId'] ) && $entry['assetId'] !== $asset_id ) {
+					continue;
+				}
+
+				return [
+					'paymentId' => $expected,
+					'amount'    => floatval( $entry['amount'] ?? 0 ),
+				];
+			}
+
+			return null;
+		}
+
+		// Legacy flat shape: single tx-wide paymentId + amount.
+		$flat_pid = $verification['paymentId'] ?? '';
+		if ( self::payment_id_matches( $flat_pid, $expected ) ) {
+			return [
+				'paymentId' => $expected,
+				'amount'    => floatval( $verification['amount'] ?? 0 ),
+			];
+		}
+
+		return null;
+	}
+
+	/**
+	 * Compare a raw payment ID value from an API response with an expected
+	 * lowercase hex payment ID, tolerating hex-string and uint64 encodings.
+	 *
+	 * @param mixed  $raw      Raw payment ID value.
+	 * @param string $expected Expected 16-char lowercase hex payment ID.
+	 * @return bool True if the values represent the same payment ID.
+	 */
+	private static function payment_id_matches( $raw, $expected ) {
+		if ( is_string( $raw ) && hash_equals( $expected, strtolower( $raw ) ) ) {
+			return true;
+		}
+
+		$normalized = self::normalize_intrinsic_payment_id( $raw );
+
+		return ( '' !== $normalized ) && hash_equals( $expected, $normalized );
 	}
 
 	/**
@@ -1054,13 +1285,53 @@ class AnyCoin_API {
 			return null;
 		}
 
-		$payment_verification = $this->verify_payment_id_for_transaction( $tx_hash, $requirements['payment_id'] );
-		if ( $payment_verification === null ) {
-			return null;
-		}
+		$expected_payment_id = strtolower( (string) $requirements['payment_id'] );
+		$intrinsic_pid       = (string) ( $transaction['payment_id'] ?? '' );
 
-		if ( $this->is_transaction_already_claimed( $tx_hash, (int) $payment['id'] ) ) {
-			return null;
+		if ( '' !== $intrinsic_pid ) {
+			// HF6 fast path: the node already decrypted the per-output intrinsic
+			// payment ID with the view key - no external verification needed.
+			if ( ! hash_equals( $expected_payment_id, $intrinsic_pid ) ) {
+				$this->log(
+					sprintf(
+						'Intrinsic payment ID mismatch for transaction %s - expected: %s, got: %s - SKIPPING transaction',
+						$tx_hash,
+						$expected_payment_id,
+						$intrinsic_pid
+					)
+				);
+				return null;
+			}
+
+			$this->log(
+				sprintf(
+					'Intrinsic payment ID verified for transaction %s - payment ID: %s (HF6)',
+					$tx_hash,
+					$intrinsic_pid
+				)
+			);
+
+			$payment_verification = [
+				'paymentId' => $intrinsic_pid,
+				'amount'    => $tx_amount,
+				'source'    => 'intrinsic',
+			];
+
+			// After HF6 one tx may legitimately pay multiple orders (different
+			// PIDs), so only block if this exact tx+PID is claimed elsewhere.
+			if ( $this->is_transaction_already_claimed( $tx_hash, (int) $payment['id'], $expected_payment_id ) ) {
+				return null;
+			}
+		} else {
+			$payment_verification = $this->verify_payment_id_for_transaction( $tx_hash, $requirements['payment_id'], $tx_asset_id );
+			if ( $payment_verification === null ) {
+				return null;
+			}
+
+			// Legacy tx-wide PID: one tx is one payment, keep the strict guard.
+			if ( $this->is_transaction_already_claimed( $tx_hash, (int) $payment['id'] ) ) {
+				return null;
+			}
 		}
 
 		$verified_amount = floatval( $payment_verification['amount'] ?? 0 );
@@ -1108,12 +1379,16 @@ class AnyCoin_API {
 	 * @return bool True if asset matches or no filter needed.
 	 */
 	private function is_asset_match( $payment, $tx_asset_id, $tx_asset_symbol, $tx_hash ) {
-		if ( ! empty( $payment['asset_id'] ) && $payment['asset_id'] !== $tx_asset_id ) {
+		// An empty record asset means the default (ZANO); comparing strictly
+		// prevents a payment in another asset from satisfying the order.
+		$expected_asset_id = ! empty( $payment['asset_id'] ) ? $payment['asset_id'] : self::DEFAULT_ZANO_ASSET_ID;
+
+		if ( $expected_asset_id !== $tx_asset_id ) {
 			$this->log(
 				sprintf(
 					'Asset ID mismatch for transaction %s - expected: %s (%s), got: %s (%s) - SKIPPING transaction',
 					$tx_hash,
-					$payment['asset_id'],
+					$expected_asset_id,
 					$payment['asset_symbol'] ?? 'Unknown',
 					$tx_asset_id,
 					$tx_asset_symbol
@@ -1127,11 +1402,16 @@ class AnyCoin_API {
 	/**
 	 * Verify payment ID for transaction and handle errors.
 	 *
-	 * @param string $tx_hash Transaction hash.
-	 * @param string $expected_payment_id Expected payment ID.
+	 * Handles both the legacy single-payment response and HF6-style responses
+	 * where one transaction may contain multiple payments with different
+	 * payment IDs and assets.
+	 *
+	 * @param string      $tx_hash Transaction hash.
+	 * @param string      $expected_payment_id Expected payment ID.
+	 * @param string|null $asset_id Expected asset ID (optional).
 	 * @return array|null Payment verification result or null if failed.
 	 */
-	private function verify_payment_id_for_transaction( $tx_hash, $expected_payment_id ) {
+	private function verify_payment_id_for_transaction( $tx_hash, $expected_payment_id, $asset_id = null ) {
 		$payment_verification = $this->verify_payment_id( $tx_hash );
 
 		if ( is_wp_error( $payment_verification ) ) {
@@ -1142,15 +1422,14 @@ class AnyCoin_API {
 			return null;
 		}
 
-		$tx_payment_id = $payment_verification['paymentId'] ?? '';
+		$matched_payment = self::extract_payment_for_pid( $payment_verification, $expected_payment_id, $asset_id );
 
-		if ( $tx_payment_id !== $expected_payment_id ) {
+		if ( null === $matched_payment ) {
 			$this->log(
 				sprintf(
-					'Payment ID mismatch for transaction %s - expected: %s, got: %s - SKIPPING transaction (this prevents race conditions)',
+					'Payment ID mismatch for transaction %s - expected: %s, no matching payment found - SKIPPING transaction (this prevents race conditions)',
 					$tx_hash,
-					$expected_payment_id,
-					$tx_payment_id
+					$expected_payment_id
 				)
 			);
 			return null;
@@ -1160,26 +1439,31 @@ class AnyCoin_API {
 			sprintf(
 				'Payment ID verified for transaction %s - payment ID: %s matches expected: %s',
 				$tx_hash,
-				$tx_payment_id,
+				$matched_payment['paymentId'],
 				$expected_payment_id
 			)
 		);
 
-		return $payment_verification;
+		return array_merge( $payment_verification, $matched_payment );
 	}
 
 	/**
 	 * Check if transaction is already claimed by another payment record.
 	 *
-	 * @param string $tx_hash Transaction hash.
-	 * @param int    $payment_id Current payment ID.
+	 * When $payment_id_hex is given (HF6 intrinsic PID match), only the same
+	 * tx+PID combination counts as claimed, because a single transaction may
+	 * legitimately pay multiple orders with different payment IDs after HF6.
+	 *
+	 * @param string      $tx_hash Transaction hash.
+	 * @param int         $payment_id Current payment record ID.
+	 * @param string|null $payment_id_hex Payment ID (hex) to scope the check to.
 	 * @return bool True if already claimed.
 	 */
-	private function is_transaction_already_claimed( $tx_hash, $payment_id ) {
+	private function is_transaction_already_claimed( $tx_hash, $payment_id, $payment_id_hex = null ) {
 		global $wpdb;
 
 		$table_name       = $wpdb->prefix . AnyCoin_Constants::DB_TABLE_NAME;
-		$existing_payment = AnyCoin_Database_Manager::is_tx_hash_used_elsewhere( $tx_hash, (int) $payment_id );
+		$existing_payment = AnyCoin_Database_Manager::is_tx_hash_used_elsewhere( $tx_hash, (int) $payment_id, $payment_id_hex );
 		if ( $existing_payment ) {
 			$this->log(
 				sprintf(
@@ -1262,6 +1546,13 @@ class AnyCoin_API {
 
 		if ( ! $claim_result ) {
 			return [ 'status' => 'pending' ];
+		}
+
+		// Record intrinsic verification at claim time: the external decode API
+		// cannot re-check intrinsic PIDs later, so the status cron relies on
+		// this marker to know the identifier was already verified.
+		if ( ( $payment_verification['source'] ?? '' ) === 'intrinsic' ) {
+			update_post_meta( (int) $order_id, '_anycoin_verification_method', 'intrinsic_payment_id' );
 		}
 
 		$this->log( sprintf( 'Successfully claimed transaction for order #%d', $order_id ) );

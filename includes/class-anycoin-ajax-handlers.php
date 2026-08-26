@@ -67,9 +67,8 @@ class AnyCoin_Ajax_Handlers {
 		$order_id     = intval( $_POST['order_id'] ?? 0 );
 		$asset_id     = isset( $_POST['asset_id'] ) ? sanitize_text_field( wp_unslash( $_POST['asset_id'] ) ) : '';
 		$asset_symbol = isset( $_POST['asset_symbol'] ) ? sanitize_text_field( wp_unslash( $_POST['asset_symbol'] ) ) : '';
-		$asset_amount = isset( $_POST['asset_amount'] ) ? floatval( wp_unslash( $_POST['asset_amount'] ) ) : 0;
 
-		if ( ! $order_id || ! $asset_id || ! $asset_symbol || ! $asset_amount ) {
+		if ( ! $order_id || ! $asset_id || ! $asset_symbol ) {
 			wp_send_json_error( [ 'message' => 'Missing required parameters' ] );
 			return;
 		}
@@ -87,6 +86,26 @@ class AnyCoin_Ajax_Handlers {
 		$payment = AnyCoin_Database_Manager::get_payment_by_order_id( (int) $order_id );
 		if ( ! $payment ) {
 			wp_send_json_error( [ 'message' => 'Payment not found' ] );
+			return;
+		}
+
+		// Compute the required amount server-side - never trust a client-posted
+		// amount, since it becomes the matching/verification target.
+		if ( $asset_id === AnyCoin_Constants::FUSD_ASSET_ID ) {
+			$order = wc_get_order( $order_id );
+			if ( ! $order ) {
+				wp_send_json_error( [ 'message' => 'Order not found' ] );
+				return;
+			}
+			// FUSD is USD-pegged; the payment page charges the order total in FUSD.
+			$asset_amount = (float) $order->get_total();
+		} else {
+			// ZANO amount was computed server-side at checkout.
+			$asset_amount = (float) $payment['amount'];
+		}
+
+		if ( $asset_amount <= 0 ) {
+			wp_send_json_error( [ 'message' => 'Invalid payment amount' ] );
 			return;
 		}
 

@@ -182,53 +182,109 @@ class AnyCoin_Transaction_Monitor {
 
 			$this->log( sprintf( 'Checking transaction: %s', $tx_hash ) );
 
-			$payment_verification = $this->api->verify_payment_id( $tx_hash );
-			if ( is_wp_error( $payment_verification ) ) {
-				$this->log( 'Payment ID verification failed for transaction ' . $tx_hash . ': ' . $payment_verification->get_error_message() . ' - SKIPPING transaction' );
+			// Only consider transactions in the asset the order expects; an
+			// empty record asset means the default (ZANO). Without this, a
+			// cheap payment in another asset carrying the right payment ID
+			// could satisfy the order.
+			$expected_asset_id = ! empty( $payment['asset_id'] ) ? $payment['asset_id'] : AnyCoin_Constants::ZANO_ASSET_ID;
+			if ( '' === $tx_asset_id ) {
+				$tx_asset_id = AnyCoin_Constants::ZANO_ASSET_ID;
+			}
+			if ( $tx_asset_id !== $expected_asset_id ) {
+				$this->log(
+					sprintf(
+						'Asset mismatch for transaction %s - order expects %s, tx pays %s - SKIPPING transaction',
+						$tx_hash,
+						$expected_asset_id,
+						$tx_asset_id
+					)
+				);
 				continue;
 			}
 
-			$tx_payment_id       = $payment_verification['paymentId'] ?? '';
-			$expected_payment_id = $payment['payment_id'];
+			$expected_payment_id = strtolower( (string) $payment['payment_id'] );
+			$intrinsic_pid       = (string) ( $tx['payment_id'] ?? '' );
+			$intrinsic_match     = false;
 
-			if ( $tx_payment_id !== $expected_payment_id ) {
+			if ( '' !== $intrinsic_pid ) {
+				// HF6 fast path: intrinsic per-output payment ID decoded by the
+				// node with the view key - no external verification needed.
+				if ( ! hash_equals( $expected_payment_id, $intrinsic_pid ) ) {
+					$this->log(
+						sprintf(
+							'Intrinsic payment ID mismatch for transaction %s - SKIPPING transaction (prevents wrong assignment)',
+							$tx_hash
+						)
+					);
+					continue;
+				}
+
+				$intrinsic_match      = true;
+				$payment_verification = [
+					'paymentId' => $intrinsic_pid,
+					'amount'    => $tx_amount,
+				];
+
+				$this->log( sprintf( 'Intrinsic payment ID verified for transaction %s (HF6)', $tx_hash ) );
+			} else {
+				$payment_verification = $this->api->verify_payment_id( $tx_hash );
+				if ( is_wp_error( $payment_verification ) ) {
+					$this->log( 'Payment ID verification failed for transaction ' . $tx_hash . ': ' . $payment_verification->get_error_message() . ' - SKIPPING transaction' );
+					continue;
+				}
+
+				$matched_payment = AnyCoin_API::extract_payment_for_pid( $payment_verification, $expected_payment_id, $tx_asset_id );
+
+				if ( null === $matched_payment ) {
+					$this->log(
+						sprintf(
+							'Payment ID mismatch for transaction %s - SKIPPING transaction (prevents wrong assignment)',
+							$tx_hash
+						)
+					);
+					continue;
+				}
+
+				$payment_verification = array_merge( $payment_verification, $matched_payment );
+
+				$this->log( sprintf( 'Payment ID verified for transaction %s - identifiers match', $tx_hash ) );
+			}
+
+			// After HF6 one tx may pay multiple orders with different PIDs, so an
+			// intrinsic match only conflicts with the same tx+PID combination;
+			// legacy tx-wide PIDs keep the strict per-tx guard.
+			if ( AnyCoin_Database_Manager::is_tx_hash_used_elsewhere( $tx_hash, (int) $payment['id'], $intrinsic_match ? $expected_payment_id : null ) ) {
 				$this->log(
 					sprintf(
-						'Payment ID mismatch for transaction %s - SKIPPING transaction (prevents wrong assignment)',
+						'CRITICAL ERROR: Transaction %s already used for another order! Skipping.',
 						$tx_hash
 					)
 				);
 				continue;
 			}
 
-			$this->log( sprintf( 'Payment ID verified for transaction %s - identifiers match', $tx_hash ) );
-
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Guard query to prevent duplicate tx assignment
-			$existing_payment = $wpdb->get_row(
-				$wpdb->prepare(
-					'SELECT * FROM %i WHERE tx_hash = %s AND id != %d',
-					$wpdb->prefix . AnyCoin_Constants::DB_TABLE_NAME,
-					$tx_hash,
-					$payment['id']
-				)
-			);
-
-			if ( $existing_payment ) {
-				$this->log(
-					sprintf(
-						'CRITICAL ERROR: Transaction %s already used for order #%d! Skipping.',
-						$tx_hash,
-						$existing_payment->order_id
-					)
-				);
-				continue;
-			}
-
-			$is_fusd = ( $tx_asset_id === '86143388bd056a8f0bab669f78f14873fac8e2dd8d57898cdb725a2d5e2e4f8f' );
+			$is_fusd = ( $expected_asset_id === AnyCoin_Constants::FUSD_ASSET_ID );
 
 			if ( $is_fusd ) {
 
-				$this->log( 'FUSD transaction detected - using identifier verification only' );
+				// The node-decoded FUSD amount is authoritative - hold it to
+				// the same 2% tolerance as ZANO instead of accepting any amount.
+				$fusd_required = ! empty( $payment['asset_amount'] ) ? floatval( $payment['asset_amount'] ) : floatval( $payment['amount'] );
+				$fusd_diff     = abs( $tx_amount - $fusd_required );
+
+				if ( $fusd_diff > $fusd_required * 0.02 ) {
+					$this->log(
+						sprintf(
+							'Amount mismatch for FUSD transaction %s - expected: %f FUSD, got: %f FUSD - SKIPPING transaction',
+							$tx_hash,
+							$fusd_required,
+							$tx_amount
+						)
+					);
+					continue;
+				}
+
+				$this->log( sprintf( 'FUSD payment and amount verified for transaction %s', $tx_hash ) );
 
 				$matched_tx = array_merge(
 					$tx,
@@ -236,7 +292,8 @@ class AnyCoin_Transaction_Monitor {
 						'verified_amount'       => $tx_amount,
 						'verified_asset_id'     => $tx_asset_id,
 						'verified_asset_symbol' => $tx_asset_symbol,
-						'verification_method'   => 'fusd_payment_id_recent_blocks',
+						'verification_method'   => $intrinsic_match ? 'fusd_intrinsic_payment_id' : 'fusd_payment_id_recent_blocks',
+						'intrinsic_match'       => $intrinsic_match,
 					]
 				);
 				break;
@@ -260,7 +317,8 @@ class AnyCoin_Transaction_Monitor {
 							'verified_amount'       => $tx_amount,
 							'verified_asset_id'     => $tx_asset_id,
 							'verified_asset_symbol' => $tx_asset_symbol,
-							'verification_method'   => 'zano_payment_id_amount',
+							'verification_method'   => $intrinsic_match ? 'zano_intrinsic_payment_id_amount' : 'zano_payment_id_amount',
+							'intrinsic_match'       => $intrinsic_match,
 						]
 					);
 					break;
@@ -286,17 +344,11 @@ class AnyCoin_Transaction_Monitor {
 			$asset_symbol        = $matched_tx['verified_asset_symbol'] ?? $matched_tx['asset_symbol'] ?? 'Unknown';
 			$verification_method = $matched_tx['verification_method'] ?? 'unknown';
 
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Guard aggregate to prevent double-processing.
-			$tx_used = $wpdb->get_var(
-				$wpdb->prepare(
-					'SELECT COUNT(*) FROM %i WHERE tx_hash = %s AND id != %d',
-					$wpdb->prefix . AnyCoin_Constants::DB_TABLE_NAME,
-					$tx_hash,
-					$payment['id']
-				)
-			);
+			// HF6: an intrinsic-PID match only conflicts with the same tx+PID
+			// combination; legacy matches keep the strict per-tx guard.
+			$claim_scope_pid = ! empty( $matched_tx['intrinsic_match'] ) ? strtolower( (string) $payment['payment_id'] ) : null;
 
-			if ( $tx_used > 0 ) {
+			if ( AnyCoin_Database_Manager::is_tx_hash_used_elsewhere( $tx_hash, (int) $payment['id'], $claim_scope_pid ) ) {
 				$this->log( 'Transaction was already assigned to another order - skipping' );
 				return;
 			}
@@ -345,6 +397,13 @@ class AnyCoin_Transaction_Monitor {
 				$update_data
 			);
 
+			// Record intrinsic verification at claim time: the external decode
+			// API cannot re-check intrinsic PIDs later, so the status cron
+			// relies on this marker to know the identifier was already verified.
+			if ( ! empty( $matched_tx['intrinsic_match'] ) ) {
+				update_post_meta( (int) $payment['order_id'], '_anycoin_verification_method', $verification_method );
+			}
+
 			if ( $new_status === 'confirmed' ) {
 				$this->log( sprintf( 'Transaction confirmed with %d confirmations - updating order status', $confirmations ) );
 
@@ -357,7 +416,7 @@ class AnyCoin_Transaction_Monitor {
 							sprintf(
 								'%s payment confirmed via %s. Amount: %f %s, Transaction ID: %s, Confirmations: %d',
 								$asset_symbol,
-								$verification_method === 'fusd_payment_id_recent_blocks' ? 'Payment ID verification' : 'Payment ID + Amount verification',
+								'Payment ID + Amount verification',
 								$tx_amount,
 								$asset_symbol,
 								$tx_hash,
