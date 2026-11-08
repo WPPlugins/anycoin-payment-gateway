@@ -184,6 +184,24 @@ class AnyCoin_Database_Manager {
 			return;
 		}
 
+		// dbDelta / ADD UNIQUE may fail. Keep the old protection unless the
+		// replacement really exists and enforces uniqueness on tx + PID.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Controlled schema inspection.
+		$replacement_index = $wpdb->get_results( "SHOW INDEX FROM {$table_name} WHERE Key_name = 'tx_hash_pid'" );
+		if ( ! is_array( $replacement_index ) || 2 !== count( $replacement_index ) ) {
+			return;
+		}
+		$columns = [];
+		foreach ( $replacement_index as $column ) {
+			if ( 0 !== (int) ( $column->Non_unique ?? 1 ) ) {
+				return;
+			}
+			$columns[ (int) ( $column->Seq_in_index ?? 0 ) ] = $column->Column_name ?? '';
+		}
+		if ( 'tx_hash' !== ( $columns[1] ?? '' ) || 'payment_id' !== ( $columns[2] ?? '' ) ) {
+			return;
+		}
+
 		self::log_debug( 'Dropping legacy unique index tx_hash for HF6 multi-payment support' );
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.NotPrepared -- Controlled schema migration; safe table name.
@@ -394,6 +412,30 @@ class AnyCoin_Database_Manager {
 		return false;
 	}
 
+	/** Change an asset only while the exact payment snapshot remains unclaimed. */
+	public static function update_pending_asset( array $payment, array $update_data ) {
+		if ( 'pending' !== $payment['status'] || ! empty( $payment['tx_hash'] ) ) {
+			return false;
+		}
+		return self::update_payment_snapshot( $payment, $update_data );
+	}
+
+	/** Compare-and-set prevents an asset switch racing transaction verification. */
+	public static function update_payment_snapshot( array $payment, array $update_data ) {
+		global $wpdb;
+		$where = [];
+		foreach ( [ 'id', 'status', 'tx_hash', 'asset_id', 'asset_amount', 'amount' ] as $field ) {
+			$where[ $field ] = $payment[ $field ] ?? null;
+		}
+		$update_data['updated_at'] = current_time( 'mysql' );
+		$result = $wpdb->update( self::get_table_name(), $update_data, $where );
+		if ( $result > 0 ) {
+			self::clear_status_summary_cache();
+			return true;
+		}
+		return false;
+	}
+
 	/**
 	 * Mark expired payments as failed instead of deleting them.
 	 *
@@ -427,22 +469,13 @@ class AnyCoin_Database_Manager {
 			return 0;
 		}
 
-		$result = $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-			$wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Safe table identifier.
-				'UPDATE ' . $table_name . ' 
-             SET status = %s, updated_at = %s
-             WHERE status = %s 
-             AND tx_hash IS NULL 
-             AND created_at < %s',
-				AnyCoin_Constants::STATUS_FAILED,
-				current_time( 'mysql' ),
-				AnyCoin_Constants::STATUS_PENDING,
-				$cutoff_time
-			)
-		);
+		$result = 0;
 
 		foreach ( $expired_payments as $payment ) {
+			if ( ! self::update_payment_snapshot( $payment, [ 'status' => AnyCoin_Constants::STATUS_FAILED ] ) ) {
+				continue;
+			}
+			++$result;
 			$order = wc_get_order( $payment['order_id'] );
 			if ( $order && in_array( $order->get_status(), [ 'pending', 'on-hold' ], true ) ) {
 				$order->update_status( 'failed', 'Payment expired after 20 minutes without transaction' );
@@ -540,7 +573,13 @@ class AnyCoin_Database_Manager {
 	 * @param array $update_data Data to set (should include tx_hash and related fields).
 	 * @return bool True if the row was updated (claimed).
 	 */
-	public static function claim_transaction_if_unclaimed( $payment_id, array $update_data ) {
+	public static function claim_transaction_if_unclaimed( $payment_id, array $update_data, array $payment = [] ) {
+		if ( $payment ) {
+			if ( (int) $payment['id'] !== (int) $payment_id || ! empty( $payment['tx_hash'] ) || 'pending' !== $payment['status'] ) {
+				return false;
+			}
+			return self::update_payment_snapshot( $payment, $update_data );
+		}
 		global $wpdb;
 		$table_name = self::get_table_name();
 		$result     = $wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching

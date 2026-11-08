@@ -14,7 +14,28 @@
   }
 
   
+  var switchingAsset = false
   window.switchAsset = function (asset) {
+    if (switchingAsset || !window.assetData || !window.assetData[asset]) return
+    switchingAsset = true
+    document.querySelectorAll('.anycoin-asset-button').forEach(function (btn) {
+      btn.disabled = true
+    })
+    updatePaymentAsset(asset)
+      .then(function () { renderAsset(asset) })
+      .catch(function (err) {
+        var status = document.getElementById('payment-status')
+        if (status) status.textContent = err.message
+      })
+      .finally(function () {
+        switchingAsset = false
+        document.querySelectorAll('.anycoin-asset-button').forEach(function (btn) {
+          btn.disabled = false
+        })
+      })
+  }
+
+  function renderAsset(asset) {
     window.currentAsset = asset
 
     
@@ -44,7 +65,6 @@
     updateDeeplinkButton()
 
     
-    updatePaymentAsset(asset)
   }
 
   function updatePaymentAsset(asset) {
@@ -53,6 +73,7 @@
 
     var params = new URLSearchParams()
     params.set('action', 'anycoin_update_payment_asset')
+    params.set('order_key', (window.anycoinPayment && window.anycoinPayment.orderKey) || '')
     params.set(
       'order_id',
       String(
@@ -63,13 +84,12 @@
     )
     params.set('asset_id', info.assetId)
     params.set('asset_symbol', info.symbol)
-    params.set('asset_amount', info.amount)
     params.set(
       'nonce',
       (window.anycoin_params && window.anycoin_params.nonce) || ''
     )
 
-    fetch((window.anycoinPayment && window.anycoinPayment.ajax) || '', {
+    return fetch((window.anycoinPayment && window.anycoinPayment.ajax) || '', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -81,14 +101,8 @@
       })
       .then(function (data) {
         if (!data || !data.success) {
-          console.error(
-            'Failed to update payment asset:',
-            (data && data.data && data.data.message) || 'Unknown error'
-          )
+          throw new Error((data && data.data && data.data.message) || 'Unable to change the payment asset. Please try again.')
         }
-      })
-      .catch(function (err) {
-        console.error('Error updating payment asset:', err)
       })
   }
 
@@ -146,6 +160,7 @@
 
     var params = new URLSearchParams()
     params.set('action', 'anycoin_check_payment')
+    params.set('order_key', (window.anycoinPayment && window.anycoinPayment.orderKey) || '')
     params.set(
       'order_id',
       String(
@@ -382,7 +397,7 @@
       })
     })
 
-    window.switchAsset(window.currentAsset)
+    renderAsset(window.currentAsset)
     updateDeeplinkButton()
     var qrContainer = document.getElementById('qr-code-container')
     if (

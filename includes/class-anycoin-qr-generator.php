@@ -16,7 +16,7 @@ class AnyCoin_QR_Generator {
 	 * Generate and output QR code.
 	 */
 	public function generate_and_output() {
-		$nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : '';
+		$nonce = AnyCoin_Security::request_string( $_GET, '_wpnonce' );
 		if ( ! isset( $_GET['_wpnonce'] ) || ! wp_verify_nonce( $nonce, 'anycoin_qr' ) ) {
 			wp_die( 'Security check failed' );
 		}
@@ -25,18 +25,22 @@ class AnyCoin_QR_Generator {
 			wp_die( 'Missing data parameter' );
 		}
 
-		$data       = sanitize_text_field( wp_unslash( $_GET['data'] ) );
-		$logo_asset = isset( $_GET['logo'] ) ? sanitize_text_field( wp_unslash( $_GET['logo'] ) ) : '';
+		$data       = AnyCoin_Security::request_string( $_GET, 'data' );
+		$logo_asset = AnyCoin_Security::request_string( $_GET, 'logo' );
+		if ( strlen( $data ) > 1024 || 0 !== strpos( $data, 'zano:action=send&' ) ) {
+			wp_die( 'Invalid payment QR data.', '', [ 'response' => 400 ] );
+		}
 		if ( $logo_asset !== 'zano' && $logo_asset !== 'fusd' ) {
 			$logo_asset = '';
 		}
 
-		header( 'Content-Type: image/png' );
-
 		if ( ! function_exists( 'imagecreatetruecolor' ) ) {
-			$this->output_fallback_image();
+			wp_die( 'QR generation is unavailable. Please copy the payment address.', '', [ 'response' => 503 ] );
 			return;
 		}
+		nocache_headers();
+		header( 'X-Content-Type-Options: nosniff' );
+		header( 'Content-Type: image/png' );
 
 		if ( ! empty( $logo_asset ) ) {
 			$this->generate_qr_with_logo( $data, $logo_asset );

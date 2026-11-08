@@ -30,12 +30,19 @@ class AnyCoin_Payment_Page_Handler {
 	 * Handle payment page display.
 	 */
 	public function handle_payment_page() {
-		$nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : '';// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- optional for read-only view
+		// Payment URLs contain bearer credentials and must never enter shared caches.
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true );
+		}
+		nocache_headers();
+		header( 'Referrer-Policy: no-referrer' );
+		header( 'X-Robots-Tag: noindex, nofollow' );
+		$nonce = AnyCoin_Security::request_string( $_GET, '_wpnonce' );
 		if ( $nonce && ! wp_verify_nonce( $nonce, 'anycoin_payment_page' ) ) {
 			wp_die( 'Invalid request' );
 		}
 
-		$order_id = isset( $_GET['order_id'] ) ? absint( $_GET['order_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only, sanitized
+		$order_id = absint( AnyCoin_Security::request_string( $_GET, 'order_id' ) );
 
 		if ( ! $order_id ) {
 			wp_safe_redirect( wc_get_page_permalink( 'checkout' ) );
@@ -48,8 +55,8 @@ class AnyCoin_Payment_Page_Handler {
 			exit;
 		}
 
-		$order_key_param = isset( $_GET['key'] ) ? sanitize_text_field( wp_unslash( $_GET['key'] ) ) : '';// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only, sanitized
-		if ( ! $order || ( ! user_can( get_current_user_id(), 'read' ) && $order->get_order_key() !== $order_key_param ) ) {
+		$order_key_param = AnyCoin_Security::request_string( $_GET, 'key' );
+		if ( ! AnyCoin_Security::can_access_order( $order, $order_key_param ) ) {
 			wp_safe_redirect( wc_get_page_permalink( 'checkout' ) );
 			exit;
 		}
@@ -119,6 +126,7 @@ class AnyCoin_Payment_Page_Handler {
 			$api              = new AnyCoin_API(
 				[
 					'api_url'            => $gateway_settings['api_url'] ?? '',
+					'allow_http_node'    => $gateway_settings['allow_http_node'] ?? 'no',
 					'wallet_address'     => $gateway_settings['wallet_address'] ?? '',
 					'view_key'           => $gateway_settings['view_key'] ?? '',
 					'payment_id_api_url' => $gateway_settings['payment_id_api_url'] ?? AnyCoin_Constants::PAYMENT_VERIFICATION_API,

@@ -37,6 +37,7 @@ class AnyCoin_Transaction_Monitor {
 
 		$api_config = [
 			'api_url'            => $gateway_settings['api_url'] ?? '',
+			'allow_http_node'    => $gateway_settings['allow_http_node'] ?? 'no',
 			'wallet_address'     => $gateway_settings['wallet_address'] ?? '',
 			'view_key'           => $gateway_settings['view_key'] ?? '',
 			'payment_id_api_url' => $gateway_settings['payment_id_api_url'] ?? AnyCoin_Constants::PAYMENT_VERIFICATION_API,
@@ -116,7 +117,7 @@ class AnyCoin_Transaction_Monitor {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Controlled internal join for expiry; must reflect current order status.
 			$expired_payments = $wpdb->get_results(
 				$wpdb->prepare(
-					'SELECT p.* FROM %i p LEFT JOIN %i o ON p.order_id = o.ID WHERE p.status = %s AND p.created_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE) AND o.post_status IN (%s, %s)',
+					'SELECT p.* FROM %i p LEFT JOIN %i o ON p.order_id = o.ID WHERE p.status = %s AND p.tx_hash IS NULL AND p.created_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE) AND o.post_status IN (%s, %s)',
 					$wpdb->prefix . AnyCoin_Constants::DB_TABLE_NAME,
 					$wpdb->posts,
 					'pending',
@@ -131,20 +132,13 @@ class AnyCoin_Transaction_Monitor {
 
 				foreach ( $expired_payments as $payment ) {
 					$order = wc_get_order( $payment['order_id'] );
-					if ( $order ) {
+					if ( $order && $order->has_status( [ 'pending', 'on-hold' ] )
+						&& AnyCoin_Database_Manager::update_payment_snapshot( $payment, [ 'status' => 'failed' ] ) ) {
 						$this->log( "Marking expired payment as failed for order #{$payment['order_id']}" );
 						$order->update_status( 'failed', 'Payment expired - no transaction received within timeout period' );
 						$order->add_order_note( 'Payment automatically marked as failed - no transaction detected within timeout period' );
 						$order->save();
 
-						// Update payment status to failed.
-						AnyCoin_Database_Manager::update_payment(
-							(int) $payment['id'],
-							[
-								'status'     => 'failed',
-								'updated_at' => current_time( 'mysql' ),
-							]
-						);
 					}
 				}
 			}
@@ -160,6 +154,11 @@ class AnyCoin_Transaction_Monitor {
 	 * @param array $transactions  Recent transactions.
 	 */
 	private function process_payment( $payment, $transactions ) {
+		$order = wc_get_order( $payment['order_id'] );
+		if ( ! $order || 'anycoin_payment' !== $order->get_payment_method()
+			|| ! $order->has_status( [ 'pending', 'on-hold' ] ) ) {
+			return;
+		}
 		global $wpdb;
 		$table_name = $wpdb->prefix . AnyCoin_Constants::DB_TABLE_NAME;
 
@@ -170,6 +169,7 @@ class AnyCoin_Transaction_Monitor {
 		$gateway_settings       = get_option( 'woocommerce_anycoin_payment_settings', [] );
 		$required_confirmations = isset( $gateway_settings['confirmations'] ) ?
 			intval( $gateway_settings['confirmations'] ) : 10;
+		$required_confirmations = max( 1, $required_confirmations );
 
 		$this->log( 'Checking for matching transaction amounts' );
 
@@ -221,8 +221,9 @@ class AnyCoin_Transaction_Monitor {
 
 				$intrinsic_match      = true;
 				$payment_verification = [
-					'paymentId' => $intrinsic_pid,
-					'amount'    => $tx_amount,
+					'paymentId'   => $intrinsic_pid,
+					'amount'      => $tx_amount,
+					'claim_scope' => 'payment_id',
 				];
 
 				$this->log( sprintf( 'Intrinsic payment ID verified for transaction %s (HF6)', $tx_hash ) );
@@ -250,10 +251,10 @@ class AnyCoin_Transaction_Monitor {
 				$this->log( sprintf( 'Payment ID verified for transaction %s - identifiers match', $tx_hash ) );
 			}
 
-			// After HF6 one tx may pay multiple orders with different PIDs, so an
-			// intrinsic match only conflicts with the same tx+PID combination;
-			// legacy tx-wide PIDs keep the strict per-tx guard.
-			if ( AnyCoin_Database_Manager::is_tx_hash_used_elsewhere( $tx_hash, (int) $payment['id'], $intrinsic_match ? $expected_payment_id : null ) ) {
+			// Both intrinsic outputs and grouped wallet responses identify payments
+			// by tx+PID. Legacy flat responses keep the transaction-wide guard.
+			$claim_scope_pid = ( $payment_verification['claim_scope'] ?? '' ) === 'payment_id' ? $expected_payment_id : null;
+			if ( AnyCoin_Database_Manager::is_tx_hash_used_elsewhere( $tx_hash, (int) $payment['id'], $claim_scope_pid ) ) {
 				$this->log(
 					sprintf(
 						'CRITICAL ERROR: Transaction %s already used for another order! Skipping.',
@@ -263,16 +264,18 @@ class AnyCoin_Transaction_Monitor {
 				continue;
 			}
 
-			$is_fusd = ( $expected_asset_id === AnyCoin_Constants::FUSD_ASSET_ID );
+			// An aggregate transaction amount may include other PIDs. For either
+			// asset, credit only the amount verified for this order's PID + asset.
+			$tx_amount = floatval( $payment_verification['amount'] ?? 0 );
+			$is_fusd   = ( $expected_asset_id === AnyCoin_Constants::FUSD_ASSET_ID );
 
 			if ( $is_fusd ) {
 
-				// The node-decoded FUSD amount is authoritative - hold it to
-				// the same 2% tolerance as ZANO instead of accepting any amount.
+				// Apply the same amount tolerance to FUSD and ZANO.
 				$fusd_required = ! empty( $payment['asset_amount'] ) ? floatval( $payment['asset_amount'] ) : floatval( $payment['amount'] );
 				$fusd_diff     = abs( $tx_amount - $fusd_required );
 
-				if ( $fusd_diff > $fusd_required * 0.02 ) {
+				if ( ! AnyCoin_Security::amount_matches( $tx_amount, $fusd_required ) ) {
 					$this->log(
 						sprintf(
 							'Amount mismatch for FUSD transaction %s - expected: %f FUSD, got: %f FUSD - SKIPPING transaction',
@@ -294,19 +297,14 @@ class AnyCoin_Transaction_Monitor {
 						'verified_asset_symbol' => $tx_asset_symbol,
 						'verification_method'   => $intrinsic_match ? 'fusd_intrinsic_payment_id' : 'fusd_payment_id_recent_blocks',
 						'intrinsic_match'       => $intrinsic_match,
+						'claim_scope_pid'       => $claim_scope_pid,
 					]
 				);
 				break;
 			} else {
 
-				$verified_amount = floatval( $payment_verification['amount'] ?? 0 );
-				if ( $verified_amount > 0 ) {
-					$tx_amount = $verified_amount;
-					$this->log( 'Using verified amount from decode API' );
-				}
-
 				$amount_diff  = abs( $tx_amount - $required_amount );
-				$amount_match = ( $amount_diff <= $required_amount * 0.02 );
+				$amount_match = AnyCoin_Security::amount_matches( $tx_amount, $required_amount );
 
 				if ( $amount_match ) {
 					$this->log( sprintf( 'ZANO payment and amount verified for transaction %s', $tx_hash ) );
@@ -319,6 +317,7 @@ class AnyCoin_Transaction_Monitor {
 							'verified_asset_symbol' => $tx_asset_symbol,
 							'verification_method'   => $intrinsic_match ? 'zano_intrinsic_payment_id_amount' : 'zano_payment_id_amount',
 							'intrinsic_match'       => $intrinsic_match,
+							'claim_scope_pid'       => $claim_scope_pid,
 						]
 					);
 					break;
@@ -338,15 +337,16 @@ class AnyCoin_Transaction_Monitor {
 
 		if ( $matched_tx ) {
 			$tx_hash             = $matched_tx['tx_hash'] ?? '';
+			if ( ! empty( $payment['tx_hash'] ) && $payment['tx_hash'] !== $tx_hash ) {
+				return;
+			}
 			$tx_amount           = floatval( $matched_tx['verified_amount'] ?? $matched_tx['amount'] ?? 0 );
 			$confirmations       = intval( $matched_tx['confirmations'] ?? 0 );
 			$asset_id            = $matched_tx['verified_asset_id'] ?? $matched_tx['asset_id'] ?? '';
 			$asset_symbol        = $matched_tx['verified_asset_symbol'] ?? $matched_tx['asset_symbol'] ?? 'Unknown';
 			$verification_method = $matched_tx['verification_method'] ?? 'unknown';
 
-			// HF6: an intrinsic-PID match only conflicts with the same tx+PID
-			// combination; legacy matches keep the strict per-tx guard.
-			$claim_scope_pid = ! empty( $matched_tx['intrinsic_match'] ) ? strtolower( (string) $payment['payment_id'] ) : null;
+			$claim_scope_pid = $matched_tx['claim_scope_pid'] ?? null;
 
 			if ( AnyCoin_Database_Manager::is_tx_hash_used_elsewhere( $tx_hash, (int) $payment['id'], $claim_scope_pid ) ) {
 				$this->log( 'Transaction was already assigned to another order - skipping' );
@@ -363,6 +363,9 @@ class AnyCoin_Transaction_Monitor {
 
 			$tx_block_height           = intval( $matched_tx['block_height'] ?? -1 );
 			$current_blockchain_height = $this->api->get_current_block_height();
+			if ( is_wp_error( $current_blockchain_height ) ) {
+				$current_blockchain_height = 0;
+			}
 
 			$update_data = [
 				'tx_hash'         => $tx_hash,
@@ -392,16 +395,16 @@ class AnyCoin_Transaction_Monitor {
 				$update_data['completed_at'] = current_time( 'mysql' );
 			}
 
-			AnyCoin_Database_Manager::update_payment(
-				(int) $payment['id'],
-				$update_data
-			);
+			if ( ! AnyCoin_Database_Manager::update_payment_snapshot( $payment, $update_data ) ) {
+				return;
+			}
 
 			// Record intrinsic verification at claim time: the external decode
 			// API cannot re-check intrinsic PIDs later, so the status cron
 			// relies on this marker to know the identifier was already verified.
 			if ( ! empty( $matched_tx['intrinsic_match'] ) ) {
-				update_post_meta( (int) $payment['order_id'], '_anycoin_verification_method', $verification_method );
+				$order->update_meta_data( '_anycoin_verification_method', $verification_method );
+				$order->save();
 			}
 
 			if ( $new_status === 'confirmed' ) {

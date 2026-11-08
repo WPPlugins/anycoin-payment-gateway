@@ -41,7 +41,7 @@ class AnyCoin_Ajax_Handlers {
 	 */
 	public function generate_qr_code() {
 		// Verify nonce (required for security).
-		$nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : '';
+		$nonce = AnyCoin_Security::request_string( $_GET, '_wpnonce' );
 		if ( ! isset( $_GET['_wpnonce'] ) || ! wp_verify_nonce( $nonce, 'anycoin_qr' ) ) {
 			wp_die( 'Security check failed' );
 		}
@@ -59,14 +59,19 @@ class AnyCoin_Ajax_Handlers {
 	 */
 	public function update_payment_asset() {
 		// Verify nonce.
-		$nonce = isset( $_POST['nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['nonce'] ) ) : '';
+		$nonce = AnyCoin_Security::request_string( $_POST, 'nonce' );
 		if ( ! wp_verify_nonce( $nonce, 'anycoin_payment_nonce' ) ) {
 			wp_die( 'Security check failed' );
 		}
 
-		$order_id     = intval( $_POST['order_id'] ?? 0 );
-		$asset_id     = isset( $_POST['asset_id'] ) ? sanitize_text_field( wp_unslash( $_POST['asset_id'] ) ) : '';
-		$asset_symbol = isset( $_POST['asset_symbol'] ) ? sanitize_text_field( wp_unslash( $_POST['asset_symbol'] ) ) : '';
+		$order_id     = absint( AnyCoin_Security::request_string( $_POST, 'order_id' ) );
+		$asset_id     = AnyCoin_Security::request_string( $_POST, 'asset_id' );
+		$asset_symbol = AnyCoin_Security::request_string( $_POST, 'asset_symbol' );
+		$order        = wc_get_order( $order_id );
+		if ( ! AnyCoin_Security::can_access_order( $order, AnyCoin_Security::request_string( $_POST, 'order_key' ) ) ) {
+			wp_send_json_error( [ 'message' => 'You cannot access this payment.' ], 403 );
+			return;
+		}
 
 		if ( ! $order_id || ! $asset_id || ! $asset_symbol ) {
 			wp_send_json_error( [ 'message' => 'Missing required parameters' ] );
@@ -88,6 +93,15 @@ class AnyCoin_Ajax_Handlers {
 			wp_send_json_error( [ 'message' => 'Payment not found' ] );
 			return;
 		}
+		if ( 'pending' !== $payment['status'] || ! empty( $payment['tx_hash'] )
+			|| ! $order->has_status( [ 'pending', 'on-hold' ] ) ) {
+			wp_send_json_error( [ 'message' => 'This payment can no longer be changed.' ], 409 );
+			return;
+		}
+		if ( 'USD' !== $order->get_currency() ) {
+			wp_send_json_error( [ 'message' => 'This gateway currently requires USD orders.' ], 409 );
+			return;
+		}
 
 		// Compute the required amount server-side - never trust a client-posted
 		// amount, since it becomes the matching/verification target.
@@ -104,13 +118,15 @@ class AnyCoin_Ajax_Handlers {
 			$asset_amount = (float) $payment['amount'];
 		}
 
-		if ( $asset_amount <= 0 ) {
+		if ( ! is_finite( $asset_amount ) || $asset_amount <= 0 ) {
 			wp_send_json_error( [ 'message' => 'Invalid payment amount' ] );
 			return;
 		}
 
-		$result = AnyCoin_Database_Manager::update_payment(
-			(int) $payment['id'],
+		$unchanged = ( $payment['asset_id'] ?? '' ) === $asset_id
+			&& (float) ( $payment['asset_amount'] ?? 0 ) === $asset_amount;
+		$result = $unchanged || AnyCoin_Database_Manager::update_pending_asset(
+			$payment,
 			[
 				'asset_id'     => $asset_id,
 				'asset_symbol' => $asset_symbol,
@@ -123,9 +139,10 @@ class AnyCoin_Ajax_Handlers {
 			return;
 		}
 
-		update_post_meta( $order_id, '_anycoin_selected_asset', strtolower( $asset_symbol ) );
-		update_post_meta( $order_id, '_anycoin_asset_id', $asset_id );
-		update_post_meta( $order_id, '_anycoin_asset_amount', $asset_amount );
+		$order->update_meta_data( '_anycoin_selected_asset', strtolower( $asset_symbol ) );
+		$order->update_meta_data( '_anycoin_asset_id', $asset_id );
+		$order->update_meta_data( '_anycoin_asset_amount', $asset_amount );
+		$order->save();
 
 		wp_send_json_success(
 			[
@@ -141,7 +158,7 @@ class AnyCoin_Ajax_Handlers {
 	 * AJAX handler for checking payment status.
 	 */
 	public function check_payment() {
-		$nonce = isset( $_POST['nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['nonce'] ) ) : '';
+		$nonce = AnyCoin_Security::request_string( $_POST, 'nonce' );
 		if ( ! isset( $_POST['nonce'] ) || ! wp_verify_nonce( $nonce, 'anycoin_payment_nonce' ) ) {
 			wp_send_json_error(
 				[
@@ -152,7 +169,7 @@ class AnyCoin_Ajax_Handlers {
 			return;
 		}
 
-		$order_id = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+		$order_id = absint( AnyCoin_Security::request_string( $_POST, 'order_id' ) );
 
 		if ( ! $order_id ) {
 			wp_send_json_error(
@@ -166,15 +183,23 @@ class AnyCoin_Ajax_Handlers {
 
 		$order = wc_get_order( $order_id );
 
-		if ( ! $order ) {
+		if ( ! AnyCoin_Security::can_access_order( $order, AnyCoin_Security::request_string( $_POST, 'order_key' ) ) ) {
 			wp_send_json_error(
 				[
 					'status'  => 'error',
-					'message' => 'Order not found',
-				]
+					'message' => 'You cannot access this payment.',
+				],
+				403
 			);
 			return;
 		}
+		// Limit repeated expensive blockchain lookups for an authorized order.
+		$rate_key = 'anycoin_check_' . $order_id;
+		if ( get_transient( $rate_key ) ) {
+			wp_send_json_error( [ 'message' => 'Please wait before checking again.' ], 429 );
+			return;
+		}
+		set_transient( $rate_key, 1, 10 );
 
 		$payment_gateways = WC()->payment_gateways()->payment_gateways();
 		$gateway          = isset( $payment_gateways['anycoin_payment'] ) ? $payment_gateways['anycoin_payment'] : null;
@@ -193,6 +218,7 @@ class AnyCoin_Ajax_Handlers {
 		$api              = new AnyCoin_API(
 			[
 				'api_url'            => $gateway_settings['api_url'] ?? '',
+				'allow_http_node'    => $gateway_settings['allow_http_node'] ?? 'no',
 				'wallet_address'     => $gateway_settings['wallet_address'] ?? '',
 				'view_key'           => $gateway_settings['view_key'] ?? '',
 				'payment_id_api_url' => $gateway_settings['payment_id_api_url'] ?? AnyCoin_Constants::PAYMENT_VERIFICATION_API,

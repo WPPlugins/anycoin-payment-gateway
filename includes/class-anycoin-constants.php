@@ -16,7 +16,7 @@ defined( 'ABSPATH' ) || exit;
 final class AnyCoin_Constants {
 
 	// Plugin Meta.
-	const PLUGIN_VERSION    = '1.1.0';
+	const PLUGIN_VERSION    = '1.1.1';
 	const MIN_PHP_VERSION   = '7.3';
 	const MIN_WC_VERSION    = '3.0.0';
 	const TESTED_WC_VERSION = '8.5.2';
@@ -28,7 +28,7 @@ final class AnyCoin_Constants {
 	// Payment Settings Defaults.
 	const DEFAULT_CONFIRMATIONS   = 10;
 	const DEFAULT_PRICE_BUFFER    = 1; // 1%
-	const DEFAULT_API_URL         = 'http://37.27.100.59:10500/json_rpc';
+	const DEFAULT_API_URL         = ''; // Merchants must configure their trusted node; HTTP requires explicit opt-in.
 	const DEFAULT_PAYMENT_TIMEOUT = 1200; // 20 minutes in seconds
 
 	// Asset Configuration.

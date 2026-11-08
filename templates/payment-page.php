@@ -305,7 +305,7 @@ $fusd_deeplink = "zano:action=send&address={$wallet_address}&amount={$formatted_
 
 <?php
 $anycoin_page_config = [
-	'currentAsset'          => 'zano',
+	'currentAsset'          => ( $payment['asset_id'] ?? '' ) === AnyCoin_Constants::FUSD_ASSET_ID ? 'fusd' : 'zano',
 	'orderId'               => $order_id,
 	'requiredConfirmations' => $required_confirmations,
 	'ajax'                  => admin_url( 'admin-ajax.php' ),
@@ -340,6 +340,7 @@ wp_add_inline_script(
 	'window.anycoinPayment = ' . wp_json_encode(
 		[
 			'orderId'               => $anycoin_page_config['orderId'],
+			'orderKey'              => $order_key,
 			'requiredConfirmations' => $anycoin_page_config['requiredConfirmations'],
 			'ajax'                  => $anycoin_page_config['ajax'],
 			'qrNonce'               => wp_create_nonce( 'anycoin_qr' ),

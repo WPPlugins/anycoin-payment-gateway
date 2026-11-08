@@ -201,6 +201,7 @@ class AnyCoin_Admin_Debug_Page {
 		$api              = new AnyCoin_API(
 			[
 				'api_url'            => $gateway_settings['api_url'] ?? '',
+				'allow_http_node'    => $gateway_settings['allow_http_node'] ?? 'no',
 				'wallet_address'     => $gateway_settings['wallet_address'] ?? '',
 				'view_key'           => $gateway_settings['view_key'] ?? '',
 				'payment_id_api_url' => $gateway_settings['payment_id_api_url'] ?? AnyCoin_Constants::PAYMENT_VERIFICATION_API,

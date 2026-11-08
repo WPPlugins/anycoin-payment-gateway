@@ -109,6 +109,7 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 
 		$api_config = [
 			'api_url'            => $this->api_url,
+			'allow_http_node'    => $this->get_option( 'allow_http_node', 'no' ),
 			'wallet_address'     => $this->wallet_address,
 			'view_key'           => $this->view_key,
 			'payment_id_api_url' => $this->payment_id_api_url,
@@ -138,7 +139,7 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 				'type'        => 'checkbox',
 				'label'       => 'Enable test mode',
 				'description' => 'Test mode uses simulated transactions for testing. No real cryptocurrency will be transferred.',
-				'default'     => 'yes',
+				'default'     => 'no',
 			],
 			'description'        => [
 				'title'       => 'Description',
@@ -183,14 +184,21 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 			'api_url'            => [
 				'title'       => 'Blockchain Node API URL',
 				'type'        => 'text',
-				'description' => 'The URL of your blockchain node API. Example: http://37.27.100.59:10500/json_rpc',
-				'default'     => 'http://37.27.100.59:10500/json_rpc',
+				'description' => 'Your trusted Zano node URL ending in /json_rpc, including its port if needed. HTTPS is recommended. For HTTP, enable Allow HTTP node below. The node receives your private view key.',
+				'default'     => AnyCoin_Constants::DEFAULT_API_URL,
 				'desc_tip'    => true,
+			],
+			'allow_http_node'    => [
+				'title'       => 'HTTP Node Connection',
+				'type'        => 'checkbox',
+				'label'       => 'Allow HTTP node',
+				'description' => 'Use an HTTP-only Zano node at the configured address and port. HTTP exposes your private view key and permits payment-response tampering on an unprotected network. Use a protected private network or VPN; prefer HTTPS for public connections.',
+				'default'     => 'no',
 			],
 			'payment_id_api_url' => [
 				'title'       => 'Payment ID Verification API URL',
 				'type'        => 'text',
-				'description' => 'The base URL for Payment ID verification API. Use our free service or set up your own backend. Example: https://api.acceptanycoin.com',
+				'description' => 'Trusted HTTPS legacy verification service. Must accept POST JSON at /api/decode-transaction/{hash} with walletAddress and privateViewKey. The service receives your private view key.',
 				'default'     => AnyCoin_Constants::PAYMENT_VERIFICATION_API,
 				'desc_tip'    => true,
 			],
@@ -221,6 +229,10 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 			];
 		}
 
+		if ( 'USD' !== $order->get_currency() ) {
+			wc_add_notice( 'AnyCoin currently supports orders priced in USD only.', 'error' );
+			return [ 'result' => 'failure', 'redirect' => '' ];
+		}
 		$usd_amount = floatval( $order->get_total() );
 
 		if ( $this->debug ) {
@@ -232,8 +244,12 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 		$zano_amount = $this->api->convert_usd_to_zano( $usd_amount, $buffer_percent );
 
 		if ( is_wp_error( $zano_amount ) ) {
-			$this->log( 'Error converting to ZANO: ' . $zano_amount->get_error_message() . '. Falling back to direct amount.' );
-			$zano_amount = $usd_amount;
+			wc_add_notice( 'Unable to obtain a verified exchange rate. Please try again later.', 'error' );
+			return [ 'result' => 'failure', 'redirect' => '' ];
+		}
+		if ( ! is_finite( $zano_amount ) || $zano_amount <= 0 ) {
+			wc_add_notice( 'Invalid payment amount.', 'error' );
+			return [ 'result' => 'failure', 'redirect' => '' ];
 		}
 
 		$zano_amount = number_format( $zano_amount, 8, '.', '' );
@@ -390,23 +406,40 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 	 * @return string
 	 */
 	public function validate_api_url_field( $key, $value ) {
-		if ( empty( $value ) ) {
+		if ( ! is_string( $value ) || '' === trim( $value ) ) {
 			WC_Admin_Settings::add_error( 'API URL is required.' );
 			return '';
 		}
 
-		if ( ! preg_match( '~^(?:f|ht)tps?://~i', $value ) ) {
-			$value = 'http://' . $value;
+		$value = rtrim( trim( $value ), '/' );
+		if ( '/json_rpc' !== substr( $value, -9 ) ) {
+			$value .= '/json_rpc';
+		}
+		// Read the submitted checkbox, so enabling HTTP and saving its URL in
+		// the same settings submission works regardless of validation order.
+		$post_data  = $this->get_post_data();
+		$allow_http = ! empty( $post_data[ $this->get_field_key( 'allow_http_node' ) ] );
+		if ( ! AnyCoin_Security::is_node_endpoint( $value, $allow_http ) ) {
+			WC_Admin_Settings::add_error( 'Enter a trusted node URL without credentials, query, or fragment. For HTTP, enable Allow HTTP node.' );
+			return '';
 		}
 
-		if ( ! preg_match( '/json_rpc$/', $value ) ) {
-			if ( substr( $value, -1 ) !== '/' ) {
-				$value .= '/';
-			}
-			$value .= 'json_rpc';
-		}
+		return $value;
+	}
 
-			return $value;
+	/** Validate the verification service before storing its URL. */
+	public function validate_payment_id_api_url_field( $key, $value ) {
+		$value = trim( $value );
+		if ( '' !== $value && ! AnyCoin_Security::is_https_endpoint( $value ) ) {
+			WC_Admin_Settings::add_error( 'Payment verification URL must use HTTPS, with no credentials, query, or fragment.' );
+			return '';
+		}
+		return rtrim( $value, '/' );
+	}
+
+	/** Zero or negative confirmations must never permit an unconfirmed payment. */
+	public function validate_confirmations_field( $key, $value ) {
+		return max( 1, absint( $value ) );
 	}
 
 	/**

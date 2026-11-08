@@ -37,11 +37,12 @@ class AnyCoin_Factory {
 	public static function init( $config = [] ) {
 		self::$config = array_merge(
 			[
-				'api_url'        => AnyCoin_Constants::DEFAULT_API_URL,
-				'wallet_address' => '',
-				'view_key'       => '',
-				'debug'          => false,
-				'test_mode'      => false,
+				'api_url'         => AnyCoin_Constants::DEFAULT_API_URL,
+				'allow_http_node' => false,
+				'wallet_address'  => '',
+				'view_key'        => '',
+				'debug'           => false,
+				'test_mode'       => false,
 			],
 			$config
 		);

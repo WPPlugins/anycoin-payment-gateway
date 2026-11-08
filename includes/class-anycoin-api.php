@@ -46,6 +46,8 @@ class AnyCoin_API {
 	 * @var string
 	 */
 	private $api_url;
+	/** @var bool Whether the configured node may use plaintext HTTP. */
+	private $allow_http_node;
 	/**
 	 * Wallet address.
 	 *
@@ -77,11 +79,20 @@ class AnyCoin_API {
 	 * @param array $config Configuration settings.
 	 */
 	public function __construct( $config = [] ) {
-		$this->api_url            = $config['api_url'] ?? '';
+		$this->allow_http_node    = in_array( $config['allow_http_node'] ?? false, [ true, 'yes' ], true );
+		$this->api_url            = AnyCoin_Security::is_node_endpoint( $config['api_url'] ?? '', $this->allow_http_node ) ? $config['api_url'] : '';
 		$this->wallet_address     = $config['wallet_address'] ?? '';
 		$this->view_key           = $config['view_key'] ?? '';
 		$this->payment_id_api_url = $config['payment_id_api_url'] ?? AnyCoin_Constants::PAYMENT_VERIFICATION_API;
+		if ( ! AnyCoin_Security::is_https_endpoint( $this->payment_id_api_url ) ) {
+			$this->payment_id_api_url = '';
+		}
 		$this->debug              = $config['debug'] ?? false;
+	}
+
+	/** Send only to the configured node, with its explicit transport policy. */
+	private function node_request( array $args, $path = 'json_rpc' ) {
+		return AnyCoin_Security::node_request( $this->api_url, $args, $this->allow_http_node, $path );
 	}
 
 	/**
@@ -106,6 +117,14 @@ class AnyCoin_API {
 		if ( $payment['status'] === 'confirmed' ) {
 			return $this->build_confirmed_status_response( $payment, $order_id );
 		}
+		if ( ! in_array( $payment['status'], [ 'pending', 'processing' ], true ) ) {
+			return [ 'status' => 'failed' ];
+		}
+		$order = wc_get_order( $order_id );
+		if ( ! $order || 'anycoin_payment' !== $order->get_payment_method()
+			|| ! $order->has_status( [ 'pending', 'on-hold' ] ) ) {
+			return [ 'status' => 'failed' ];
+		}
 
 		$requirements = $this->get_payment_requirements( $payment );
 		$this->log(
@@ -122,7 +141,7 @@ class AnyCoin_API {
 			$this->log( 'Error checking transactions: ' . $transactions->get_error_message() );
 			return [
 				'status'  => 'error',
-				'message' => $transactions->get_error_message(),
+				'message' => 'Payment verification is temporarily unavailable. Please try again later.',
 			];
 		}
 
@@ -198,6 +217,12 @@ class AnyCoin_API {
 	 * @return array|WP_Error Payment verification result.
 	 */
 	public function verify_payment_id( $tx_hash ) {
+		if ( ! is_string( $tx_hash ) || ! preg_match( '/\A[a-f0-9]{64}\z/i', $tx_hash ) ) {
+			return new WP_Error( 'invalid_transaction', 'Invalid transaction hash.' );
+		}
+		if ( '' === $this->payment_id_api_url ) {
+			return new WP_Error( 'invalid_endpoint', 'Configure a trusted HTTPS verification service.' );
+		}
 		if ( empty( $this->wallet_address ) || empty( $this->view_key ) ) {
 			return new WP_Error( 'missing_credentials', 'Wallet address or view key not set' );
 		}
@@ -208,20 +233,15 @@ class AnyCoin_API {
 			// Build API URL for payment ID verification.
 			$base_url = rtrim( $this->payment_id_api_url, '/' );
 			$api_url  = $base_url . '/api/decode-transaction/' . $tx_hash;
-			$api_url  = add_query_arg(
-				[
-					'walletAddress'  => $this->wallet_address,
-					'privateViewKey' => $this->view_key,
-				],
-				$api_url
-			);
 
 			$this->log( 'Calling payment verification API for transaction: ' . $tx_hash );
 
 			// Make API request.
-			$response = wp_remote_get(
+			$response = AnyCoin_Security::remote_request(
 				$api_url,
 				[
+					'method'  => 'POST',
+					'body'    => wp_json_encode( [ 'walletAddress' => $this->wallet_address, 'privateViewKey' => $this->view_key ] ),
 					'timeout' => self::CONNECTION_TEST_TIMEOUT,
 					'headers' => [
 						'Content-Type' => 'application/json',
@@ -233,6 +253,9 @@ class AnyCoin_API {
 				$this->log( 'Payment ID verification API error: ' . $response->get_error_message() );
 				return $response;
 			}
+			if ( 200 !== wp_remote_retrieve_response_code( $response ) ) {
+				return new WP_Error( 'verification_failed', 'Verification service must support secure POST requests.' );
+			}
 
 			$body = wp_remote_retrieve_body( $response );
 			$data = json_decode( $body, true, 512, JSON_BIGINT_AS_STRING );
@@ -242,8 +265,8 @@ class AnyCoin_API {
 				return new WP_Error( 'invalid_json', 'Invalid JSON response from payment ID verification API' );
 			}
 
-			if ( ! isset( $data['success'] ) || ! $data['success'] ) {
-				$error_message = isset( $data['error'] ) ? $data['error'] : 'Unknown error';
+			if ( ! is_array( $data ) || true !== ( $data['success'] ?? false ) ) {
+				$error_message = 'Payment verification failed.';
 				$this->log( 'Payment ID verification failed: ' . $error_message );
 				return new WP_Error( 'verification_failed', $error_message );
 			}
@@ -292,18 +315,16 @@ class AnyCoin_API {
 				]
 			);
 
-			$this->log( 'API request payload: ' . $post_data );
-
 			$args = [
 				'body'      => $post_data,
 				'headers'   => [
 					'Content-Type' => 'application/json',
 				],
 				'timeout'   => self::DEFAULT_TIMEOUT,
-				'sslverify' => false,
+				'method'    => 'POST',
 			];
 
-			$wp_response = wp_remote_post( $this->api_url, $args );
+			$wp_response = $this->node_request( $args );
 			$http_code   = wp_remote_retrieve_response_code( $wp_response );
 
 			if ( is_wp_error( $wp_response ) ) {
@@ -334,7 +355,7 @@ class AnyCoin_API {
 			}
 
 			if ( isset( $data['error'] ) ) {
-				$error_msg = isset( $data['error']['message'] ) ? $data['error']['message'] : wp_json_encode( $data['error'] );
+				$error_msg = 'Node returned an error.';
 				$this->log( 'API returned error: ' . $error_msg );
 				return new WP_Error( 'api_error', $error_msg );
 			}
@@ -379,7 +400,8 @@ class AnyCoin_API {
 			foreach ( $result['outputs'] as $output ) {
 				$this->log( 'Processing transaction output.' );
 
-				if ( ! isset( $output['tx_id'] ) ) {
+				if ( ! is_array( $output ) || ! is_string( $output['tx_id'] ?? null )
+					|| ! preg_match( '/\A[a-f0-9]{64}\z/i', $output['tx_id'] ) ) {
 					$this->log( 'Skipping output without tx_id.' );
 					continue;
 				}
@@ -389,11 +411,17 @@ class AnyCoin_API {
 				$asset_id = isset( $output['asset_id'] ) ? $output['asset_id'] :
 							self::DEFAULT_ZANO_ASSET_ID;
 
-				$asset = isset( $asset_info[ $asset_id ] ) ? $asset_info[ $asset_id ] : $asset_info[ self::DEFAULT_ZANO_ASSET_ID ];
+				if ( ! is_string( $asset_id ) || ! isset( $asset_info[ $asset_id ] ) ) {
+					continue;
+				}
+				$asset = $asset_info[ $asset_id ];
 
 				$amount_raw = isset( $output['amount'] ) ? $output['amount'] :
 								( isset( $output['value'] ) ? $output['value'] : 0 );
 
+				if ( ! is_numeric( $amount_raw ) || ! is_finite( (float) $amount_raw ) || $amount_raw <= 0 ) {
+					continue;
+				}
 				$amount = (float) ( $amount_raw / $asset['divisor'] );
 
 				$intrinsic_pid = self::normalize_intrinsic_payment_id( $output['payment_id'] ?? '' );
@@ -411,10 +439,7 @@ class AnyCoin_API {
 
 				$block_height = isset( $output['tx_block_height'] ) ? intval( $output['tx_block_height'] ) : -1;
 
-				$confirmations = ( $block_height > 0 && $blockchain_height > 0 ) ?
-					( $blockchain_height - $block_height ) : 0;
-
-				$confirmations = max( 0, $confirmations );
+				$confirmations = AnyCoin_Security::confirmations( $block_height, $blockchain_height );
 
 				$group_key = $tx_id . '|' . $asset_id . '|' . $intrinsic_pid;
 
@@ -469,9 +494,9 @@ class AnyCoin_API {
 	 * throughout the plugin.
 	 *
 	 * The daemon serializes the 8-byte intrinsic PID as an unsigned 64-bit
-	 * JSON number (decoded to int, float, or decimal string depending on
-	 * magnitude), while wallet APIs use a hex string of the little-endian
-	 * bytes. Zero / empty means "no payment ID" and returns ''.
+	 * JSON number (decoded to int or decimal string with JSON_BIGINT_AS_STRING).
+	 * Floats have already lost precision and must never identify a payment.
+	 * Wallet API hex strings are compared separately, without decimal conversion.
 	 *
 	 * @param mixed $value Raw payment ID value from an API response.
 	 * @return string 16-char lowercase hex payment ID, or '' if none.
@@ -483,23 +508,19 @@ class AnyCoin_API {
 
 		if ( is_int( $value ) ) {
 			$value = (string) $value;
-		} elseif ( is_float( $value ) ) {
-			$value = sprintf( '%.0f', $value );
 		}
 
 		if ( ! is_string( $value ) ) {
 			return '';
 		}
 
-		if ( preg_match( '/^\d+$/', $value ) ) {
-			if ( '' === ltrim( $value, '0' ) ) {
+		if ( preg_match( '/\A[0-9]+\z/', $value ) ) {
+			$value = ltrim( $value, '0' );
+			if ( '' === $value || strlen( $value ) > 20
+				|| ( 20 === strlen( $value ) && strcmp( $value, '18446744073709551615' ) > 0 ) ) {
 				return '';
 			}
 			return self::decimal_string_to_le_hex( $value );
-		}
-
-		if ( preg_match( '/^[0-9a-fA-F]{16}$/', $value ) ) {
-			return strtolower( $value );
 		}
 
 		return '';
@@ -551,27 +572,34 @@ class AnyCoin_API {
 	 * verification API response.
 	 *
 	 * Supports the legacy flat shape ({paymentId, amount}), a multi-payment
-	 * list ({payments: [{paymentId, amount}, ...]}), and the HF6 wallet-style
+	 * list ({payments: [{paymentId, assetId, amount}, ...]}), and the HF6 wallet-style
 	 * shape ({subtransfers_by_pid: [{payment_id, subtransfers: [...]}, ...]}),
 	 * since one transaction may contain multiple payments after HF6.
 	 *
 	 * @param array       $verification        Decoded verification response.
 	 * @param string      $expected_payment_id Expected payment ID (hex).
-	 * @param string|null $asset_id            Asset ID for amount selection (optional).
-	 * @return array|null ['paymentId' => ..., 'amount' => float] or null if no match.
+	 * @param string|null $asset_id            Asset ID for amount selection (defaults to ZANO).
+	 * @return array|null Payment ID, amount and claim scope, or null if no valid payment.
 	 */
 	public static function extract_payment_for_pid( $verification, $expected_payment_id, $asset_id = null ) {
 		if ( ! is_array( $verification ) ) {
 			return null;
 		}
 
-		$expected = strtolower( (string) $expected_payment_id );
-		if ( '' === $expected ) {
+		if ( ! is_string( $expected_payment_id ) || '' === $expected_payment_id ) {
+			return null;
+		}
+		$expected = strtolower( $expected_payment_id );
+		$asset_id = ( null === $asset_id || '' === $asset_id ) ? self::DEFAULT_ZANO_ASSET_ID : $asset_id;
+		if ( ! is_string( $asset_id ) || ! isset( self::ASSET_CONFIGS[ $asset_id ] ) ) {
 			return null;
 		}
 
 		// HF6 wallet-style: subtransfers_by_pid with per-PID subtransfer lists (atomic units).
-		if ( isset( $verification['subtransfers_by_pid'] ) && is_array( $verification['subtransfers_by_pid'] ) ) {
+		if ( array_key_exists( 'subtransfers_by_pid', $verification ) ) {
+			if ( ! is_array( $verification['subtransfers_by_pid'] ) ) {
+				return null;
+			}
 			foreach ( $verification['subtransfers_by_pid'] as $entry ) {
 				if ( ! is_array( $entry ) ) {
 					continue;
@@ -585,31 +613,41 @@ class AnyCoin_API {
 				$amount = 0.0;
 				if ( isset( $entry['subtransfers'] ) && is_array( $entry['subtransfers'] ) ) {
 					foreach ( $entry['subtransfers'] as $subtransfer ) {
-						if ( ! is_array( $subtransfer ) || empty( $subtransfer['is_income'] ) ) {
+						if ( ! is_array( $subtransfer ) || true !== ( $subtransfer['is_income'] ?? null ) ) {
 							continue;
 						}
 
-						$sub_asset_id = $subtransfer['asset_id'] ?? self::DEFAULT_ZANO_ASSET_ID;
-						if ( null !== $asset_id && '' !== $asset_id && $sub_asset_id !== $asset_id ) {
+						if ( ( $subtransfer['asset_id'] ?? null ) !== $asset_id ) {
 							continue;
 						}
 
-						$asset   = self::ASSET_CONFIGS[ $sub_asset_id ] ?? self::ASSET_CONFIGS[ self::DEFAULT_ZANO_ASSET_ID ];
-						$amount += (float) ( ( $subtransfer['amount'] ?? 0 ) / $asset['divisor'] );
+						$raw_amount = $subtransfer['amount'] ?? null;
+						if ( ! is_numeric( $raw_amount ) || ! is_finite( (float) $raw_amount ) || $raw_amount <= 0 ) {
+							return null;
+						}
+						$amount += (float) ( $raw_amount / self::ASSET_CONFIGS[ $asset_id ]['divisor'] );
 					}
 				}
 
+				if ( ! is_finite( $amount ) || $amount <= 0 ) {
+					return null;
+				}
 				return [
-					'paymentId' => $expected,
-					'amount'    => $amount,
+					'paymentId'   => $expected,
+					'amount'      => $amount,
+					'claim_scope' => 'payment_id',
 				];
 			}
 
 			return null;
 		}
 
-		// Multi-payment list shape: payments: [{paymentId, amount}, ...] (human units).
-		if ( isset( $verification['payments'] ) && is_array( $verification['payments'] ) ) {
+		// Decoder adapter shape: payments: [{paymentId, assetId, amount}, ...] (human units).
+		if ( array_key_exists( 'payments', $verification ) ) {
+			if ( ! is_array( $verification['payments'] ) ) {
+				return null;
+			}
+			$amount = 0.0;
 			foreach ( $verification['payments'] as $entry ) {
 				if ( ! is_array( $entry ) ) {
 					continue;
@@ -620,25 +658,36 @@ class AnyCoin_API {
 					continue;
 				}
 
-				if ( null !== $asset_id && '' !== $asset_id && ! empty( $entry['assetId'] ) && $entry['assetId'] !== $asset_id ) {
+				if ( ( $entry['assetId'] ?? ( $entry['asset_id'] ?? null ) ) !== $asset_id
+					|| ( isset( $entry['is_income'] ) && true !== $entry['is_income'] ) ) {
 					continue;
 				}
 
-				return [
-					'paymentId' => $expected,
-					'amount'    => floatval( $entry['amount'] ?? 0 ),
-				];
+				$raw_amount = $entry['amount'] ?? null;
+				if ( ! is_numeric( $raw_amount ) || ! is_finite( (float) $raw_amount ) || $raw_amount <= 0 ) {
+					return null;
+				}
+				$amount += (float) $raw_amount;
 			}
 
-			return null;
+			return ( is_finite( $amount ) && $amount > 0 ) ? [
+				'paymentId'   => $expected,
+				'amount'      => $amount,
+				'claim_scope' => 'payment_id',
+			] : null;
 		}
 
-		// Legacy flat shape: single tx-wide paymentId + amount.
-		$flat_pid = $verification['paymentId'] ?? '';
-		if ( self::payment_id_matches( $flat_pid, $expected ) ) {
+		// Legacy flat shape: single tx-wide paymentId + amount. An unlabeled
+		// legacy amount is native ZANO; never relabel it as the requested asset.
+		$flat_pid      = $verification['paymentId'] ?? '';
+		$amount        = $verification['amount'] ?? null;
+		$flat_asset_id = $verification['assetId'] ?? ( $verification['asset_id'] ?? self::DEFAULT_ZANO_ASSET_ID );
+		if ( self::payment_id_matches( $flat_pid, $expected ) && $flat_asset_id === $asset_id
+			&& is_numeric( $amount ) && is_finite( (float) $amount ) && $amount > 0 ) {
 			return [
-				'paymentId' => $expected,
-				'amount'    => floatval( $verification['amount'] ?? 0 ),
+				'paymentId'   => $expected,
+				'amount'      => (float) $amount,
+				'claim_scope' => 'transaction',
 			];
 		}
 
@@ -646,21 +695,15 @@ class AnyCoin_API {
 	}
 
 	/**
-	 * Compare a raw payment ID value from an API response with an expected
-	 * lowercase hex payment ID, tolerating hex-string and uint64 encodings.
+	 * Compare wallet/decoder hexadecimal payment IDs. All-digit hex strings
+	 * must not also be interpreted as daemon uint64 numbers.
 	 *
 	 * @param mixed  $raw      Raw payment ID value.
 	 * @param string $expected Expected 16-char lowercase hex payment ID.
 	 * @return bool True if the values represent the same payment ID.
 	 */
 	private static function payment_id_matches( $raw, $expected ) {
-		if ( is_string( $raw ) && hash_equals( $expected, strtolower( $raw ) ) ) {
-			return true;
-		}
-
-		$normalized = self::normalize_intrinsic_payment_id( $raw );
-
-		return ( '' !== $normalized ) && hash_equals( $expected, $normalized );
+		return is_string( $raw ) && hash_equals( $expected, strtolower( $raw ) );
 	}
 
 	/**
@@ -669,58 +712,15 @@ class AnyCoin_API {
 	 * @return bool|WP_Error True on success, error object on failure
 	 */
 	public function test_connection() {
-		$this->log( "Testing connection to Zano node: {$this->api_url}" );
-
-		if ( empty( $this->api_url ) ) {
-			return new WP_Error( 'missing_api_url', 'API URL not configured' );
+		// HTTP 200 alone can contain an RPC error or a proxy's unrelated page.
+		$height = $this->get_current_block_height();
+		if ( is_wp_error( $height ) ) {
+			return $height;
 		}
-
-		try {
-			$post_data = wp_json_encode(
-				[
-					'jsonrpc' => self::JSONRPC_VERSION,
-					'id'      => '1',
-					'method'  => 'get_info',
-					'params'  => new stdClass(), // Empty object instead of empty array for compatibility.
-				]
-			);
-
-			$args = [
-				'body'    => $post_data,
-				'headers' => [
-					'Content-Type' => 'application/json',
-				],
-				'timeout' => self::CONNECTION_TEST_TIMEOUT,
-			];
-
-			$wp_response = wp_remote_post( $this->api_url, $args );
-			$http_code   = wp_remote_retrieve_response_code( $wp_response );
-
-			if ( is_wp_error( $wp_response ) ) {
-				$curl_error = $wp_response->get_error_message();
-				$response   = false;
-			} else {
-				$response   = wp_remote_retrieve_body( $wp_response );
-				$curl_error = '';
-			}
-
-			if ( $response === false ) {
-				$this->log( 'Connection test failed: ' . $curl_error );
-				return new WP_Error( 'connection_failed', $curl_error );
-			}
-
-			if ( $http_code !== 200 ) {
-				$this->log( 'Connection test failed with HTTP code ' . $http_code );
-				return new WP_Error( 'api_error', 'API request failed with HTTP code ' . $http_code );
-			}
-
-			$this->log( 'Connection test successful!' );
-			return true;
-
-		} catch ( Exception $e ) {
-			$this->log( 'Exception during connection test: ' . $e->getMessage() );
-			return new WP_Error( 'exception', $e->getMessage() );
+		if ( $height < 1 ) {
+			return new WP_Error( 'node_not_ready', 'Node did not report a usable blockchain height.' );
 		}
+		return true;
 	}
 
 	/**
@@ -761,7 +761,8 @@ class AnyCoin_API {
 				'timeout' => self::DEFAULT_TIMEOUT,
 			];
 
-			$wp_response = wp_remote_post( $this->api_url, $args );
+			$args['method'] = 'POST';
+			$wp_response = $this->node_request( $args );
 			$http_code   = wp_remote_retrieve_response_code( $wp_response );
 
 			if ( is_wp_error( $wp_response ) ) {
@@ -792,7 +793,7 @@ class AnyCoin_API {
 
 			if ( isset( $data['error'] ) ) {
 				$this->log( 'API returned an error response' );
-				return new WP_Error( 'api_error', $data['error']['message'] ?? 'Unknown API error' );
+				return new WP_Error( 'api_error', 'Node returned an error.' );
 			}
 
 			$this->log( 'API request successful' );
@@ -810,6 +811,9 @@ class AnyCoin_API {
 	 * @param string $message Message to log.
 	 */
 	private function log( $message ) {
+		if ( '' !== $this->view_key ) {
+			$message = str_ireplace( [ $this->view_key, rawurlencode( $this->view_key ) ], '[REDACTED]', $message );
+		}
 		if ( $this->debug ) {
 
 			if ( function_exists( 'wc_get_logger' ) ) {
@@ -831,10 +835,9 @@ class AnyCoin_API {
 
 			$args = [
 				'timeout'   => self::PRICE_API_TIMEOUT,
-				'sslverify' => false,
 			];
 
-			$wp_response = wp_remote_get( self::MEXC_PRICE_API_URL, $args );
+			$wp_response = AnyCoin_Security::remote_request( self::MEXC_PRICE_API_URL, $args );
 			$http_code   = wp_remote_retrieve_response_code( $wp_response );
 
 			if ( is_wp_error( $wp_response ) ) {
@@ -864,7 +867,7 @@ class AnyCoin_API {
 				return new WP_Error( 'api_error', 'Invalid price API response format' );
 			}
 
-			if ( isset( $data['price'] ) ) {
+			if ( isset( $data['price'] ) && is_numeric( $data['price'] ) && is_finite( (float) $data['price'] ) && $data['price'] > 0 ) {
 				$price = floatval( $data['price'] );
 				$this->log( 'Current ZANO price: $' . $price . ' USD' );
 				return $price;
@@ -973,90 +976,17 @@ class AnyCoin_API {
 			return new WP_Error( 'payment_not_found', $error_msg );
 		}
 
+		if ( ! hash_equals( (string) $payment_record['tx_hash'], (string) $tx_hash ) ) {
+			return new WP_Error( 'transaction_mismatch', 'Transaction does not match the payment.' );
+		}
 		$tx_details = $this->get_transaction_details( $tx_hash );
-
-		$keeper_block  = -1;
-		$confirmations = 0;
-
-		if ( ! is_wp_error( $tx_details ) ) {
-
-			$keeper_block = isset( $tx_details['result']['tx_info']['keeper_block'] ) ?
-				intval( $tx_details['result']['tx_info']['keeper_block'] ) : -1;
-
-			$this->log(
-				sprintf(
-					'Transaction details from get_tx_details: keeper_block=%d, current_block_height=%d',
-					$keeper_block,
-					$current_block_height
-				)
-			);
-		} else {
-			$this->log( 'Failed to get transaction details: ' . $tx_details->get_error_message() );
+		if ( is_wp_error( $tx_details ) ) {
+			return $tx_details;
 		}
-
-		if ( $keeper_block > 0 && $current_block_height > 0 ) {
-			$confirmations = max( 0, $current_block_height - $keeper_block + 1 );
-			$this->log(
-				sprintf(
-					'Transaction confirmed: keeper_block=%d, current_block=%d, confirmations=%d',
-					$keeper_block,
-					$current_block_height,
-					$confirmations
-				)
-			);
-		} else {
-			$received_block = isset( $payment_record['received_block'] ) ? intval( $payment_record['received_block'] ) : 0;
-
-			if ( $received_block > 0 && $current_block_height > 0 ) {
-				$confirmations = max( 0, $current_block_height - $received_block + 1 );
-				$this->log(
-					sprintf(
-						'Transaction unconfirmed but using received_block: received_block=%d, current_block=%d, confirmations=%d',
-						$received_block,
-						$current_block_height,
-						$confirmations
-					)
-				);
-			} else {
-				$this->log( 'Transaction unconfirmed and no received_block - checking recent transactions' );
-
-				$recent_transactions = $this->get_recent_transactions();
-				if ( ! is_wp_error( $recent_transactions ) ) {
-					foreach ( $recent_transactions as $transaction ) {
-						if ( ( $transaction['tx_hash'] ?? '' ) === $tx_hash ) {
-							$tx_confirmations = intval( $transaction['confirmations'] ?? 0 );
-							$tx_block_height  = intval( $transaction['block_height'] ?? 0 );
-
-							$this->log(
-								sprintf(
-									'Found transaction in recent transactions: confirmations=%d, block_height=%d',
-									$tx_confirmations,
-									$tx_block_height
-								)
-							);
-
-							$confirmations = $tx_confirmations;
-
-							if ( $tx_block_height > 0 ) {
-								$keeper_block = $tx_block_height;
-							}
-							break;
-						}
-					}
-				} else {
-					$this->log( 'Failed to get recent transactions: ' . $recent_transactions->get_error_message() );
-				}
-			}
-		}
-
-		$this->log(
-			sprintf(
-				'Final confirmation calculation: keeper_block=%d, current_block_height=%d, confirmations=%d',
-				$keeper_block,
-				$current_block_height,
-				$confirmations
-			)
-		);
+		// api_request already unwraps the JSON-RPC result. A first-seen block
+		// is not evidence of inclusion; never turn mempool age into confirmations.
+		$keeper_block = intval( $tx_details['tx_info']['keeper_block'] ?? -1 );
+		$confirmations = AnyCoin_Security::confirmations( $keeper_block, $current_block_height );
 
 		$update_data = [
 			'current_block' => $current_block_height,
@@ -1119,7 +1049,7 @@ class AnyCoin_API {
 			'keeper_block'  => $keeper_block,
 			'current_block' => $current_block_height,
 			'confirmations' => $confirmations,
-			'tx_confirmed'  => $keeper_block > 0 || $confirmations > 0,
+			'tx_confirmed'  => $keeper_block > 0 && $current_block_height >= $keeper_block,
 		];
 	}
 
@@ -1136,21 +1066,22 @@ class AnyCoin_API {
 		try {
 			$this->log( 'Getting current blockchain height using getheight endpoint' );
 
-			$height_url = str_replace( '/json_rpc', '/getheight', $this->api_url );
-
-			$response = wp_remote_get(
-				$height_url,
+			$response = $this->node_request(
 				[
 					'timeout' => 30,
 					'headers' => [
 						'Content-Type' => 'application/json',
 					],
-				]
+				],
+				'getheight'
 			);
 
 			if ( is_wp_error( $response ) ) {
 				$this->log( 'Height request failed: ' . $response->get_error_message() );
 				return $response;
+			}
+			if ( 200 !== wp_remote_retrieve_response_code( $response ) ) {
+				return new WP_Error( 'api_error', 'Height API request failed.' );
 			}
 
 			$body = wp_remote_retrieve_body( $response );
@@ -1168,12 +1099,16 @@ class AnyCoin_API {
 			}
 
 			if ( $data['status'] !== 'OK' ) {
-				$error_msg = 'getheight endpoint returned error status: ' . $data['status'];
+				$error_msg = 'Height API returned an error status.';
 				$this->log( $error_msg );
 				return new WP_Error( 'api_error', $error_msg );
 			}
 
-			$blockchain_height = intval( $data['height'] );
+			if ( ( ! is_int( $data['height'] ) && ! is_string( $data['height'] ) )
+				|| false === filter_var( $data['height'], FILTER_VALIDATE_INT, [ 'options' => [ 'min_range' => 0 ] ] ) ) {
+				return new WP_Error( 'unexpected_response', 'Node returned an invalid blockchain height.' );
+			}
+			$blockchain_height = (int) $data['height'];
 			$this->log( 'Current blockchain height from getheight: ' . $blockchain_height );
 
 			return $blockchain_height;
@@ -1223,6 +1158,7 @@ class AnyCoin_API {
 		$required_confirmations = isset( $gateway_settings['confirmations'] )
 			? intval( $gateway_settings['confirmations'] )
 			: 10;
+		$required_confirmations = max( 1, $required_confirmations );
 
 		$required_amount = ! empty( $payment['asset_amount'] )
 			? floatval( $payment['asset_amount'] )
@@ -1328,17 +1264,16 @@ class AnyCoin_API {
 				return null;
 			}
 
-			// Legacy tx-wide PID: one tx is one payment, keep the strict guard.
-			if ( $this->is_transaction_already_claimed( $tx_hash, (int) $payment['id'] ) ) {
+			// Grouped wallet/decoder responses identify separate payments too.
+			// Only legacy flat responses retain the transaction-wide guard.
+			$claim_scope_pid = ( $payment_verification['claim_scope'] ?? '' ) === 'payment_id' ? $expected_payment_id : null;
+			if ( $this->is_transaction_already_claimed( $tx_hash, (int) $payment['id'], $claim_scope_pid ) ) {
 				return null;
 			}
 		}
 
-		$verified_amount = floatval( $payment_verification['amount'] ?? 0 );
-		if ( $verified_amount > 0 ) {
-			$tx_amount = $verified_amount;
-			$this->log( 'Using verified amount from API for transaction' );
-		}
+		// Never substitute the transaction total for the selected PID's amount.
+		$tx_amount = floatval( $payment_verification['amount'] ?? 0 );
 
 		if ( ! $this->is_amount_match( $tx_amount, $requirements['amount'], $requirements['asset_symbol'], $tx_hash ) ) {
 			return null;
@@ -1488,7 +1423,7 @@ class AnyCoin_API {
 	 */
 	private function is_amount_match( $tx_amount, $required_amount, $asset_symbol, $tx_hash ) {
 		$amount_diff  = abs( $tx_amount - $required_amount );
-		$amount_match = ( $amount_diff <= $required_amount * self::AMOUNT_TOLERANCE_PERCENTAGE );
+		$amount_match = AnyCoin_Security::amount_matches( $tx_amount, $required_amount );
 
 		if ( ! $amount_match ) {
 			$this->log(
@@ -1552,7 +1487,11 @@ class AnyCoin_API {
 		// cannot re-check intrinsic PIDs later, so the status cron relies on
 		// this marker to know the identifier was already verified.
 		if ( ( $payment_verification['source'] ?? '' ) === 'intrinsic' ) {
-			update_post_meta( (int) $order_id, '_anycoin_verification_method', 'intrinsic_payment_id' );
+			$order = wc_get_order( $order_id );
+			if ( $order ) {
+				$order->update_meta_data( '_anycoin_verification_method', 'intrinsic_payment_id' );
+				$order->save();
+			}
 		}
 
 		$this->log( sprintf( 'Successfully claimed transaction for order #%d', $order_id ) );
@@ -1599,6 +1538,7 @@ class AnyCoin_API {
 
 		$update_data = [
 			'tx_hash'         => $tx_hash,
+			'status'          => AnyCoin_Constants::STATUS_PROCESSING,
 			'confirmations'   => $confirmations,
 			'received_amount' => $tx_amount,
 		];
@@ -1610,7 +1550,7 @@ class AnyCoin_API {
 			$update_data['keeper_block'] = $tx_block_height;
 		}
 
-		$claim_result = AnyCoin_Database_Manager::claim_transaction_if_unclaimed( (int) $payment['id'], $update_data );
+		$claim_result = AnyCoin_Database_Manager::claim_transaction_if_unclaimed( (int) $payment['id'], $update_data, $payment );
 
 		$db_error = '';
 

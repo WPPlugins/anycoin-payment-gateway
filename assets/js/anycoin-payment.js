@@ -122,6 +122,7 @@ jQuery(document).ready(function ($) {
       data: {
         action: 'anycoin_check_payment',
         order_id: orderId,
+        order_key: (window.anycoinPayment && window.anycoinPayment.orderKey) || '',
         nonce: anycoin_params.nonce,
       },
       success: function (response) {

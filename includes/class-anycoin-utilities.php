@@ -164,7 +164,8 @@ class AnyCoin_Utilities {
 
 		foreach ( $payments_to_check as $payment ) {
 			$order = wc_get_order( $payment['order_id'] );
-			if ( ! $order ) {
+			if ( ! $order || 'anycoin_payment' !== $order->get_payment_method()
+				|| ! $order->has_status( [ 'pending', 'on-hold' ] ) ) {
 				self::log( 'warning', 'Zano: Order #' . $payment['order_id'] . ' not found, skipping' );
 				continue;
 			}
@@ -178,13 +179,9 @@ class AnyCoin_Utilities {
 			if ( empty( $payment['tx_hash'] ) && $age_minutes > 20 ) {
 				self::log( 'warning', 'Zano: Marking payment for order #' . $payment['order_id'] . ' as expired (no TX hash after ' . round( $age_minutes, 1 ) . ' minutes)' );
 
-				AnyCoin_Database_Manager::update_payment(
-					(int) $payment['id'],
-					[
-						'status'     => 'failed',
-						'updated_at' => current_time( 'mysql' ),
-					]
-				);
+				if ( ! AnyCoin_Database_Manager::update_payment_snapshot( $payment, [ 'status' => 'failed' ] ) ) {
+					continue;
+				}
 
 				$order->update_status( 'failed', 'Payment expired after 20 minutes without transaction' );
 				$order->add_order_note( 'Payment automatically marked as failed - no transaction detected within 20 minutes' );
@@ -203,7 +200,7 @@ class AnyCoin_Utilities {
 				);
 
 				$explorer_url      = 'https://explorer.zano.org/api/get_tx_details/' . $payment['tx_hash'];
-				$explorer_response = wp_remote_get(
+				$explorer_response = AnyCoin_Security::remote_request(
 					$explorer_url,
 					[
 						'timeout' => 10,
@@ -213,8 +210,8 @@ class AnyCoin_Utilities {
 					]
 				);
 
-				if ( is_wp_error( $explorer_response ) ) {
-					self::log( 'error', 'Zano: Failed to get transaction details from explorer for ' . $payment['tx_hash'] . ': ' . $explorer_response->get_error_message() );
+				if ( is_wp_error( $explorer_response ) || 200 !== wp_remote_retrieve_response_code( $explorer_response ) ) {
+					self::log( 'error', 'Zano: Failed to get transaction details from explorer.' );
 					continue;
 				}
 
@@ -226,7 +223,7 @@ class AnyCoin_Utilities {
 
 				$keeper_block           = intval( $explorer_data['keeper_block'] ?? 0 );
 				$last_block             = intval( $explorer_data['last_block'] ?? 0 );
-				$verified_confirmations = max( 0, $last_block - $keeper_block );
+				$verified_confirmations = AnyCoin_Security::confirmations( $keeper_block, $last_block );
 
 				self::log(
 					'debug',
@@ -255,7 +252,7 @@ class AnyCoin_Utilities {
 					$asset_symbol           = $verification_result['asset_symbol'] ?? 'Unknown';
 					$asset_id               = $verification_result['asset_id'] ?? '';
 					$verification_method    = $verification_result['verification_method'] ?? 'unknown';
-					$required_confirmations = intval( $gateway_settings['confirmations'] ?? 10 );
+					$required_confirmations = max( 1, intval( $gateway_settings['confirmations'] ?? 10 ) );
 
 					$new_status = ( $verified_confirmations >= $required_confirmations ) ? 'confirmed' : 'processing';
 
@@ -301,10 +298,9 @@ class AnyCoin_Utilities {
 						$update_data['completed_at'] = current_time( 'mysql' );
 					}
 
-					AnyCoin_Database_Manager::update_payment(
-						(int) $payment['id'],
-						$update_data
-					);
+					if ( ! AnyCoin_Database_Manager::update_payment_snapshot( $payment, $update_data ) ) {
+						continue;
+					}
 
 					$order = wc_get_order( $payment['order_id'] );
 					if ( $order && in_array( $order->get_status(), [ 'pending', 'on-hold' ], true ) ) {
@@ -400,6 +396,7 @@ class AnyCoin_Utilities {
 		$gateway_settings = get_option( 'woocommerce_anycoin_payment_settings', [] );
 		$api_config       = [
 			'api_url'            => $api_url,
+			'allow_http_node'    => $gateway_settings['allow_http_node'] ?? 'no',
 			'wallet_address'     => $wallet_address,
 			'view_key'           => $gateway_settings['view_key'] ?? '',
 			'payment_id_api_url' => $gateway_settings['payment_id_api_url'] ?? AnyCoin_Constants::PAYMENT_VERIFICATION_API,
@@ -422,7 +419,10 @@ class AnyCoin_Utilities {
 			);
 
 			$expected_payment_id = strtolower( (string) $payment_id );
-			$record_asset_id     = ( $payment_record && ! empty( $payment_record->asset_id ) ) ? $payment_record->asset_id : null;
+			if ( ! $payment_record ) {
+				return [ 'status' => 'error', 'message' => 'Payment record not found.' ];
+			}
+			$record_asset_id = ! empty( $payment_record->asset_id ) ? $payment_record->asset_id : AnyCoin_Constants::ZANO_ASSET_ID;
 
 			// Intrinsic-PID claims (HF6) were already verified against
 			// node-decrypted output data at claim time. The external decode API
@@ -431,11 +431,13 @@ class AnyCoin_Utilities {
 			// wrongly fail genuinely paid orders - skip straight to 'valid' and
 			// let explorer confirmations drive completion.
 			if ( $payment_record ) {
-				$claimed_method = (string) get_post_meta( (int) $payment_record->order_id, '_anycoin_verification_method', true );
+				$claimed_order = wc_get_order( (int) $payment_record->order_id );
+				$claimed_method = $claimed_order ? (string) $claimed_order->get_meta( '_anycoin_verification_method', true ) : '';
 				if ( strpos( $claimed_method, 'intrinsic' ) !== false ) {
-					$record_amount = ! empty( $payment_record->received_amount )
-						? floatval( $payment_record->received_amount )
-						: floatval( $expected_amount );
+					$record_amount = floatval( $payment_record->received_amount ?? 0 );
+					if ( ! AnyCoin_Security::amount_matches( $record_amount, $expected_amount ) ) {
+						return [ 'status' => 'error', 'message' => 'Verified received amount is missing or insufficient.' ];
+					}
 
 					return [
 						'status'              => 'valid',
@@ -520,8 +522,6 @@ class AnyCoin_Utilities {
 			$is_fusd = false;
 			if ( $payment_record && ! empty( $payment_record->asset_id ) ) {
 				$is_fusd = ( $payment_record->asset_id === '86143388bd056a8f0bab669f78f14873fac8e2dd8d57898cdb725a2d5e2e4f8f' );
-			} elseif ( $received_amount === 0.0 && $expected_amount_float > 0 ) {
-				$is_fusd = true;
 			}
 
 			self::log(
@@ -540,7 +540,7 @@ class AnyCoin_Utilities {
 					// A real received amount is known (node-decoded) - hold FUSD
 					// to the same tolerance as ZANO instead of skipping it.
 					$fusd_tolerance = max( 0.0001, $expected_amount_float * 0.02 );
-					if ( abs( $received_amount - $expected_amount_float ) > $fusd_tolerance ) {
+					if ( ! AnyCoin_Security::amount_matches( $received_amount, $expected_amount_float ) ) {
 						return [
 							'status'  => 'invalid',
 							'message' => sprintf(
@@ -553,13 +553,7 @@ class AnyCoin_Utilities {
 					}
 					$final_amount = $received_amount;
 				} else {
-					// No decoded amount available (legacy decode API returns none
-					// for FUSD) - keep the amount recorded at claim time rather
-					// than fabricating a full payment.
-					self::log( 'info', 'Zano: FUSD transaction - no decoded amount available, using identifier verification only' );
-					$final_amount = ! empty( $payment_record->received_amount )
-						? floatval( $payment_record->received_amount )
-						: $expected_amount_float;
+					return [ 'status' => 'error', 'message' => 'A verified FUSD amount is required.' ];
 				}
 
 				if ( $payment_record ) {
@@ -592,7 +586,7 @@ class AnyCoin_Utilities {
 
 				return [
 					'status'              => 'valid',
-					'message'             => 'FUSD payment verified by Payment ID (amount verification skipped)',
+					'message'             => 'FUSD payment verified by Payment ID and amount',
 					'payment_id_verified' => true,
 					'amount_verified'     => true,
 					'asset_verified'      => true,
@@ -606,7 +600,7 @@ class AnyCoin_Utilities {
 			} else {
 				$tolerance = max( 0.00000001, $expected_amount_float * 0.02 );
 
-				if ( abs( $received_amount - $expected_amount_float ) > $tolerance ) {
+				if ( ! AnyCoin_Security::amount_matches( $received_amount, $expected_amount_float ) ) {
 					return [
 						'status'  => 'invalid',
 						'message' => sprintf(
