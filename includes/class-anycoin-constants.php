@@ -16,7 +16,7 @@ defined( 'ABSPATH' ) || exit;
 final class AnyCoin_Constants {
 
 	// Plugin Meta.
-	const PLUGIN_VERSION    = '1.1.1';
+	const PLUGIN_VERSION    = '1.1.2';
 	const MIN_PHP_VERSION   = '7.3';
 	const MIN_WC_VERSION    = '3.0.0';
 	const TESTED_WC_VERSION = '8.5.2';
@@ -46,7 +46,7 @@ final class AnyCoin_Constants {
 	];
 
 	// API Endpoints.
-	const MEXC_PRICE_API           = 'https://api.mexc.com/api/v3/ticker/price?symbol=ZANOUSDT';
+	const ZANO_PRICE_API           = 'https://explorer.zano.org/api/price';
 	const PAYMENT_VERIFICATION_API = 'https://api.acceptanycoin.com';
 
 	// Timeouts (seconds).

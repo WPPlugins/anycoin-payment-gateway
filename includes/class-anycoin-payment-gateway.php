@@ -509,7 +509,7 @@ class AnyCoin_Payment_Gateway extends WC_Payment_Gateway {
 		if ( ! is_wp_error( $price ) ) {
 			echo '<div class="notice notice-info inline">';
 									echo '<p>' . sprintf(
-										'Current ZANO price: $%s USD (from MEXC Exchange)',
+										'Current ZANO price: $%s USD (from Zano Explorer)',
 										number_format( $price, 2 )
 									) . '</p>';
 			echo '</div>';

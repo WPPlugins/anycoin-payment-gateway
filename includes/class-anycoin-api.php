@@ -18,7 +18,7 @@ class AnyCoin_API {
 	const DEFAULT_TIMEOUT             = 30;
 	const CONNECTION_TEST_TIMEOUT     = 15;
 	const PRICE_API_TIMEOUT           = 10;
-	const MEXC_PRICE_API_URL          = 'https://api.mexc.com/api/v3/ticker/price?symbol=ZANOUSDT';
+	const ZANO_PRICE_API_URL          = AnyCoin_Constants::ZANO_PRICE_API;
 	const JSONRPC_VERSION             = '2.0';
 	const DEFAULT_BLOCKS_LIMIT        = 5;
 	const AMOUNT_TOLERANCE_PERCENTAGE = 0.02; // 2% tolerance for amount matching.
@@ -824,12 +824,12 @@ class AnyCoin_API {
 	}
 
 	/**
-	 * Get the current ZANO price in USD from MEXC Exchange
+	 * Get the current ZANO price in USD from Zano Explorer
 	 *
 	 * @return float|WP_Error Current ZANO price or error
 	 */
 	public function get_zano_price() {
-		$this->log( 'Getting current ZANO price from MEXC Exchange' );
+		$this->log( 'Getting current ZANO price from Zano Explorer' );
 
 		try {
 
@@ -837,7 +837,7 @@ class AnyCoin_API {
 				'timeout'   => self::PRICE_API_TIMEOUT,
 			];
 
-			$wp_response = AnyCoin_Security::remote_request( self::MEXC_PRICE_API_URL, $args );
+			$wp_response = AnyCoin_Security::remote_request( self::ZANO_PRICE_API_URL, $args );
 			$http_code   = wp_remote_retrieve_response_code( $wp_response );
 
 			if ( is_wp_error( $wp_response ) ) {
@@ -862,13 +862,19 @@ class AnyCoin_API {
 
 			$data = json_decode( $response, true );
 
-			if ( null === $data ) {
-				$this->log( 'Price response JSON decoding failed' );
+			if ( ! is_array( $data ) ) {
+				$this->log( 'Invalid price response JSON' );
 				return new WP_Error( 'api_error', 'Invalid price API response format' );
 			}
 
-			if ( isset( $data['price'] ) && is_numeric( $data['price'] ) && is_finite( (float) $data['price'] ) && $data['price'] > 0 ) {
-				$price = floatval( $data['price'] );
+			if ( true !== ( $data['success'] ?? false ) || ! isset( $data['data'] ) || ! is_array( $data['data'] ) ) {
+				$this->log( 'Price API returned an unsuccessful or invalid response' );
+				return new WP_Error( 'api_error', 'Unsuccessful or invalid price API response' );
+			}
+
+			$price = $data['data']['usd'] ?? null;
+			if ( is_numeric( $price ) && is_finite( (float) $price ) && $price > 0 ) {
+				$price = floatval( $price );
 				$this->log( 'Current ZANO price: $' . $price . ' USD' );
 				return $price;
 			}

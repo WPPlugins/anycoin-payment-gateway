@@ -5,7 +5,7 @@ Tags: payments, crypto, woocommerce, anycoin, zano
 Requires at least: 6.2  
 Tested up to: 7.1
 Requires PHP: 7.4  
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later  
 License URI: https://www.gnu.org/licenses/gpl-2.0.html  
 
@@ -78,6 +78,10 @@ The plugin itself doesn't charge fees. You only pay standard network transaction
 
 == Changelog ==
 
+= 1.1.2 =
+* Fetch ZANO/USD pricing from the Zano Explorer price API and validate its success flag and USD rate.
+* Update the price source shown in administration and external-service documentation.
+
 = 1.1.1 =
 * Security: authorize payment pages and AJAX requests by customer, store manager, or secret order key.
 * Security: verify HTTPS certificates, disable redirects, remove private view keys from URLs and debug payload logs.
@@ -149,12 +153,12 @@ This plugin connects to the following third-party/external services:
    - When: During payment monitoring to compute confirmations.
    - Privacy: Public blockchain explorer (no account data stored by this plugin).
 
-3. MEXC Price API
+3. Zano Explorer Price API
    - Purpose: Fetch ZANO/USD price to estimate conversion amounts.
-   - Endpoint: https://api.mexc.com/api/v3/ticker/price?symbol=ZANOUSDT
+   - Endpoint: https://explorer.zano.org/api/price (data.usd in a successful response).
    - Data sent: None (GET request only); no customer PII.
    - When: On admin screens and at checkout to compute displayed amounts.
-   - Terms/Privacy: `https://www.mexc.com/terms`
+   - Provider: `https://explorer.zano.org`; refer to the provider for terms and privacy policies.
 
 4. Configured Zano node
    - Purpose: Generate integrated addresses and decode incoming payment outputs.
@@ -166,6 +170,9 @@ Notes:
 - Network endpoints can be configured within plugin settings where applicable.
 
 == Upgrade Notice ==
+
+= 1.1.2 =
+Switches ZANO/USD pricing to the Zano Explorer API. Invalid or unavailable rates continue to block checkout safely. Upgrading from a version older than 1.1.1 also requires the configuration changes below.
 
 = 1.1.1 =
 Security update with required configuration changes. HTTP nodes require Allow HTTP node; GET-only legacy verifiers are rejected; USD orders only. Review the repository security report, replace any exposed wallet privacy credentials, and validate checkout on staging before release.
